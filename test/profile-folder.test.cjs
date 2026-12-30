@@ -86,10 +86,14 @@ test('existing Gambit project and download folders stay; new installs use the Ma
 
 test('main uses these folders and the Maxwell app ID', () => {
   const main = fs.readFileSync(path.join(__dirname, '../src/main.cjs'), 'utf8');
-  assert.match(main, /app\.setAppUserModelId\('Maxwell\.Desktop'\)/);
-  assert.match(main, /app\.setPath\('userData', folders\.profileDir\(app\.getPath\('appData'\)\)\)/);
+  // Since Master M0 the edition picks these; the standard app keeps every one of them.
+  const standard = require('../src/edition.cjs').EDITIONS.standard;
+  assert.equal(standard.appId, 'Maxwell.Desktop');
+  assert.match(main, /app\.setAppUserModelId\(edition\.appId\)/);
+  assert.match(main, /app\.setPath\('userData', edition\.master \? path\.join\(app\.getPath\('appData'\), edition\.profile\) : folders\.profileDir\(app\.getPath\('appData'\)\)\)/);
+  assert.ok(main.indexOf("require('./edition.cjs').current({ packaged: app.isPackaged })") < main.indexOf("setPath('userData'"), 'the edition is known first');
   assert.ok(main.indexOf("setPath('userData'") < main.indexOf('requestSingleInstanceLock'), 'the profile is settled before anything opens it');
-  assert.match(main, /projectRoot:folders\.home\(app\.getPath\('documents'\)\)/, 'the project library is the Maxwell folder (0.79)');
+  assert.match(main, /projectRoot:edition\.master \? path\.join\(app\.getPath\('documents'\), edition\.projects\) : folders\.home\(app\.getPath\('documents'\)\)/, 'the project library is the Maxwell folder (0.79)');
   const nsi = fs.readFileSync(path.join(__dirname, '../tools/installer.nsi'), 'utf8');
   assert.match(nsi, /!define appid "Maxwell\.Desktop"/, 'Setup gives the shortcuts the same ID');
 });

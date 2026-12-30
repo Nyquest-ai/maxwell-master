@@ -17,13 +17,15 @@ if (process.env.MAXWELL_FUSE_PROBE === '1' && process.argv.includes('--fuse-prob
 }
 
 const folders = require('./profile-folder.cjs');
-app.setName('Maxwell');
+// Maxwell or Maxwell Master (docs/MASTER.md): each has its own name, profile, app ID and projects.
+const edition = require('./edition.cjs').current({ packaged: app.isPackaged });
+app.setName(edition.name);
 // Linux port: a keyring for the profile key on every desktop (see platform.passwordStore).
 { const store = require('./platform.cjs').passwordStore(); if (store) app.commandLine.appendSwitch('password-store', store); }
 // From 0.63.0 the app ID, like the install folder and executable, is Maxwell's.
 // Setup gives the Start menu shortcut the same ID, so notifications say Maxwell.
-app.setAppUserModelId('Maxwell.Desktop');
-app.setPath('userData', folders.profileDir(app.getPath('appData')));
+app.setAppUserModelId(edition.appId);
+app.setPath('userData', edition.master ? path.join(app.getPath('appData'), edition.profile) : folders.profileDir(app.getPath('appData')));
 let mainHost = null;
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -46,7 +48,7 @@ else {
     // the first start converts files from earlier versions after copying them.
     const vault = await require('./vault.cjs').createVault({ storage:safeStorage, dir:app.getPath('userData'), localState:path.join(app.getPath('userData'),'Local State') });
     const host = new Host({ dir:app.getPath('userData'), vault, cli, api, readMeters, colabExe,
-      projectRoot:folders.home(app.getPath('documents')) });
+      projectRoot:edition.master ? path.join(app.getPath('documents'), edition.projects) : folders.home(app.getPath('documents')), edition });
     // A missing or unavailable external library shouldn't block ordinary chats.
     try {require('./projects.cjs').ensureRoot(require('./workspace.cjs').root(host));} catch { /* Projects shows the specific issue. */ }
     // MAXWELL.md, shared context for every assistant (0.79), with a comment explaining it.
@@ -90,7 +92,8 @@ else {
       // running in the notification area (0.92, hourly since 0.94.1), and when the window comes
       // to the front after 15 minutes or more. A newer version shows as the Update pill.
       // Failures, such as a private repository without a token, stay silent.
-      const updates = require('./update-check.cjs').startChecks({ host, alive: () => !win.isDestroyed() });
+      // Maxwell Master never takes a stable Maxwell update; its own channel comes in M1.
+      const updates = edition.master ? { soon() {}, stop() {} } : require('./update-check.cjs').startChecks({ host, alive: () => !win.isDestroyed() });
       const front = () => { updates.soon()?.catch?.(() => {}); };
       win.on('focus', front);
       win.once('closed', () => { updates.stop(); win.removeListener('focus', front); });

@@ -85,6 +85,7 @@ Six themes, each with its own logo colour, which also shows on the window, the t
 ## Also included
 
 - **[Projects](PROJECTS-AND-SWARMS.md)** with a shared brief and project memory that every assistant reads.
+- **[Maxwell Master](docs/MASTER.md)** (in development, not for everyday use): the edition that improves, tests, documents and releases Maxwell on its own, within budgets and rules, with stable releases approved by a maintainer.
 - **[Each assistant's own files](docs/GUIDE.md#the-maxwell-folder)**: Claude Code's memory, rules, subagents and commands, Codex's memories, rules and prompts, and the instructions and settings of Antigravity, OpenCode and Grok Build, viewed and edited from the side panel.
 - **[Usage and spending](docs/GUIDE.md#watching-usage)** meters for each assistant, with warnings before you run out.
 - **[Telegram](docs/GUIDE.md#approve-from-telegram)** approvals and tasks from your phone.

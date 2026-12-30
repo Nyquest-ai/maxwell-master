@@ -83,8 +83,9 @@ function nativeKey(chat, projected, cwd, accessLevel, contextOnly, commandReview
 }
 
 class Host {
-  constructor({ dir, vault, cli, api, readMeters, dialog, push, mediaDir, mediaGenerate, projectRoot, colabExe }) {
+  constructor({ dir, vault, cli, api, readMeters, dialog, push, mediaDir, mediaGenerate, projectRoot, colabExe, edition }) {
     this.colabExe=colabExe;
+    this.edition=edition||require('./edition.cjs').EDITIONS.standard;
     this.projectRoot=projectRoot||path.join(dir,'Maxwell');
     Object.assign(this, { dir, vault, cli, api, readMeters, dialog, push, mediaDir, mediaGenerate });
     // ACP agents (0.97): every run of a slot, from a chat, swarm, schedule or summary, carries its saved program.
@@ -1124,6 +1125,7 @@ class Host {
         return this.updateView();
       }
       if (op === 'updateCheck') {
+        check(!this.edition.master, 'Maxwell Master does not install Maxwell updates. Its own preview channel comes with the Master build.');
         const found = await updater.check({ prefs: this.db.prefs, token: this.db.secrets.github, current: version });
         // A download already verified for this version stays ready (0.92: checks also run in the background).
         const ready = this.update?.ready && this.update.ready.version === found.version ? this.update.ready : null;
