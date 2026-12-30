@@ -4,6 +4,8 @@
 // packaged package.json (maxwellEdition). A source checkout may choose with
 // MAXWELL_EDITION=master; a packaged app ignores that variable, so an environment
 // setting can never turn an everyday install into Master.
+// Master lives in its own repository (home) and works on Maxwell's (target): its
+// previews and updates come from home, the releases it prepares go to target.
 const EDITIONS = Object.freeze({
   standard: Object.freeze({
     id: 'standard', master: false, name: 'Maxwell', profile: 'Maxwell', appId: 'Maxwell.Desktop',
@@ -12,7 +14,8 @@ const EDITIONS = Object.freeze({
   master: Object.freeze({
     id: 'master', master: true, name: 'Maxwell Master', profile: 'Maxwell Master', appId: 'Maxwell.Master',
     projects: 'Maxwell Master', channel: 'master', tagPrefix: 'master-v',
-    notice: 'Maxwell Master works on its own to improve Maxwell. It spends tokens from the accounts you connect and pushes branches to the repository you choose. Use Maxwell for everyday work.'
+    home: 'Nyquest-ai/maxwell-master', target: 'Nyquest-ai/maxwell',
+    notice: 'Maxwell Master works on its own to improve Maxwell. It spends tokens from the accounts you connect and pushes branches to the Maxwell repository you choose. Use Maxwell for everyday work.'
   })
 });
 

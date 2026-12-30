@@ -20,7 +20,7 @@ test('the workflow runs on v* tags and by hand, and only a pushed tag publishes'
   assert.match(yml, /on:\n\s+push:\n\s+tags: \['v\*'\]\n\s+workflow_dispatch:/);
   assert.match(yml, /^permissions:\n\s+contents: read$/m);
   const publish = yml.slice(yml.indexOf('\n  publish:'));
-  assert.match(publish, /if: >-\n\s+always\(\) && github\.event_name == 'push' && github\.ref_type == 'tag' &&/);
+  assert.match(publish, /if: >-\n\s+always\(\) && github\.event_name == 'push' && github\.ref_type == 'tag' &&\n\s+github\.repository == 'Nyquest-ai\/maxwell' &&/);
   assert.match(publish, /contents: write/);
   assert.equal(yml.match(/contents: write/g).length, 1, 'only the publish job can write');
   assert.match(yml, /GITHUB_REF_NAME -ne "v\$v"/, 'the tag must match package.json');

@@ -192,16 +192,15 @@ test('release: the next version and every release file verify checks, written fr
   assert.throws(() => release.releaseFiles(dir, { from: to, to: '9.9.9', items: [] }), /merged work/);
 });
 
-test('release: a preview needs passing tests; publishing needs approval of that commit and only fast-forwards main', async t => {
+test('release: publishing needs passing tests and approval of that commit and only fast-forwards main', async t => {
   const { origin, repo } = repos(t);
   await mgit.ensureNext(repo);
   sh(repo, 'fetch', '-q', 'origin');
   const commit = sh(repo, 'rev-parse', 'origin/next');
   const checks = { windows: true, linux: true, 'mac-intel': true };
   const base = { version: '1.1.1', commit, checks };
-  await assert.rejects(release.preview({ repo, release: { ...base, checks: { windows: true } }, number: 1, run: gitWithId }), /linux/);
-  assert.equal(await release.preview({ repo, release: base, number: 1, run: gitWithId }), 'master-v1.1.1-rc.1');
-  assert.ok(sh(origin, 'tag', '-l').includes('master-v1.1.1-rc.1'));
+  assert.equal(release.preview, undefined, 'Master tags no previews in Maxwell’s repository');
+  await assert.rejects(release.publish({ repo, release: { ...base, checks: { windows: true }, approval: { by: 'me', version: '1.1.1', commit } }, run: gitWithId }), /linux/);
   await assert.rejects(release.publish({ repo, release: base, run: gitWithId }), /approval/);
   await assert.rejects(release.publish({ repo, release: { ...base, approval: { by: 'me', version: '1.1.2', commit } }, run: gitWithId }), /another version/);
   // main moved on with work next does not have: publishing refuses instead of overwriting it.
@@ -293,7 +292,6 @@ function engine(t, over = {}) {
     agents: { work: async (id, o) => { calls.push(['work', id]); return { ok: true, summary: 'Did it', cost: 0.5 }; }, review: async id => { calls.push(['review', id]); return { approved: true, cost: 0.1 }; } },
     release: {
       candidate: async o => { calls.push(['candidate', o.items.length, o.systems.join(',')]); return { version: '1.1.1', commit: 'a'.repeat(40), checks: { windows: true, linux: true, 'mac-intel': true }, ok: true, items: o.items.map(i => i.key), reruns: [] }; },
-      preview: async o => { calls.push(['preview', o.number]); return 'master-v1.1.1-rc.' + o.number; },
       publish: async o => { calls.push(['publish', o.release.approval.commit]); return 'v1.1.1'; }
     },
     checkUpdate: async () => null,
@@ -310,11 +308,16 @@ test('engine: one loop finds work, works, tests here and on GitHub, reviews with
   const { e, calls, dir } = engine(t);
   await assert.rejects(e.start(), /repository folder/);
   e.settings = checkSettings({ repo: dir, release: { after: 1 } }, e.settings);
+  // Never Master's own repository: its v tags would publish Maxwell from the wrong place.
+  const inspect = e.deps.git.inspect;
+  e.deps.git.inspect = async () => ({ slug: 'nyquest-ai/Maxwell-Master' });
+  await assert.rejects(e.start(), /own repository[\s\S]*Nyquest-ai\/maxwell\./);
+  e.deps.git.inspect = inspect;
   e.backlog.add({ kind: 'bug', ref: 'b', title: 'Fix the palette', state: 'ready', impact: 4 });
   await e.start();
   await e.loop;
   const kinds = calls.map(c => c[0]);
-  for (const k of ['work', 'ci', 'review', 'merge', 'candidate', 'preview']) assert.ok(kinds.includes(k), k + ' ran');
+  for (const k of ['work', 'ci', 'review', 'merge', 'candidate']) assert.ok(kinds.includes(k), k + ' ran');
   assert.deepEqual(calls.find(c => c[0] === 'work'), ['work', 'claude']);
   assert.deepEqual(calls.find(c => c[0] === 'review'), ['review', 'codex']);
   assert.deepEqual(calls.find(c => c[0] === 'ci'), ['ci', 'master/fix-the-palette', 'windows,linux,mac-intel']);
@@ -322,7 +325,6 @@ test('engine: one loop finds work, works, tests here and on GitHub, reviews with
   assert.ok(!kinds.includes('publish'), 'nothing stable without approval');
   const v = e.view();
   assert.equal(v.release.status, 'awaiting approval');
-  assert.equal(v.release.preview, 'master-v1.1.1-rc.1');
   assert.equal(v.spent.today, 0.6);
   assert.equal(v.counts.merged, 1);
   assert.ok(v.log.some(l => l.kind === 'rerun'), 'GitHub re-runs are recorded');
@@ -403,4 +405,13 @@ test('preview updates: the newest master-v pre-release newer than this build, ne
   assert.equal(update.pick(list, '1.1.0').tag, 'master-v1.2.0-rc.10');
   assert.equal(update.pick([{ ...rel('master-v2.0.0-rc.1'), html_url: 'https://evil.example/x' }], '1.0.0').url, '');
   assert.equal(update.pick(null, '1.0.0'), null);
+});
+
+test('preview updates come from Master’s own repository, which is not Maxwell’s', async () => {
+  const { EDITIONS } = require('../src/edition.cjs');
+  assert.equal(EDITIONS.master.home, 'Nyquest-ai/maxwell-master');
+  assert.equal(EDITIONS.master.target, 'Nyquest-ai/maxwell');
+  let asked = '';
+  await update.check({ current: '1.1.0', fetchImpl: async url => { asked = url; return { ok: true, json: async () => [] }; } });
+  assert.equal(asked, 'https://api.github.com/repos/Nyquest-ai/maxwell-master/releases?per_page=30');
 });

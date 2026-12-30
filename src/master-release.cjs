@@ -2,8 +2,8 @@
 // Maxwell Master's release train (M3, docs/MASTER.md). When enough work has merged into
 // next, Master writes a release candidate there: the next version in every release file,
 // release notes, What's new, the changelog and the plan, all from the merged items. It
-// tests the candidate on every system, and tags a preview (master-v<x.y.z>-rc.<n>) that
-// only Maxwell Master installs. A stable release (v<x.y.z> on main) waits for a maintainer's
+// tests the candidate on every system; the test run keeps the builds for you to try. A
+// stable release (v<x.y.z> on main) waits for a maintainer's
 // approval of that exact version and commit (master-policy.releaseGate).
 const fs = require('node:fs');
 const path = require('node:path');
@@ -108,17 +108,6 @@ async function candidate({ repo, root, items, systems, date = new Date().toISOSt
   return { version: to, from, commit, checks: tested.checks, ok: tested.ok, url: tested.url, reruns: tested.reruns, detail: tested.detail, items: items.map(i => i.key) };
 }
 
-// The preview: master-v<version>-rc.<n> on the candidate's commit, for Maxwell Master only.
-async function preview({ repo, release, number, run = git }) {
-  const gate = policy.releaseGate({ ...release, channel: 'master' });
-  check(gate.ok, gate.reasons.join(' '));
-  const tag = 'master-v' + release.version + '-rc.' + number;
-  check(policy.taggable(tag, 'master'), 'Not a preview tag: ' + tag);
-  await run(['tag', '-a', tag, '-m', 'Maxwell Master preview ' + release.version + ' (' + number + ')', release.commit], { cwd: repo });
-  await run(['push', '--quiet', 'origin', 'refs/tags/' + tag], { cwd: repo });
-  return tag;
-}
-
 // The stable release, after approval: main moves to the candidate (fast-forward only, so
 // nothing on main is ever overwritten) and v<version> is tagged; the release workflow
 // builds, tests and publishes it.
@@ -136,4 +125,4 @@ async function publish({ repo, release, run = git }) {
   return tag;
 }
 
-module.exports = { nextVersion, releaseFiles, candidate, preview, publish };
+module.exports = { nextVersion, releaseFiles, candidate, publish };

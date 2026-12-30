@@ -1,9 +1,9 @@
 name: Maxwell Master preview
 
-# Maxwell Master previews (docs/MASTER.md). Maxwell Master tags a release candidate on next
-# as master-v<x.y.z>-rc.<n> after the release workflow's dry run passed on every system for
-# that commit. This workflow builds the Master edition of that commit (Windows .zip, Linux
-# .tar.gz, macOS .dmg) and publishes it as a GitHub pre-release. Standard Maxwell asks
+# Maxwell Master previews (docs/MASTER.md), in Maxwell Master's own repository. The maintainer
+# tags a tested commit of main here as master-v<x.y.z>-rc.<n>. This workflow builds the Master
+# edition of that commit (Windows .zip with the terminal runtime, Linux .tar.gz, macOS .dmg)
+# and publishes it as a GitHub pre-release, which Maxwell Master checks for updates. Standard Maxwell asks
 # GitHub for releases/latest, which never returns a pre-release, so everyday installs never
 # see these.
 
@@ -49,6 +49,13 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Build Maxwell Master
         run: node build.cjs --master
+      - name: Terminal runtime (pinned node-pty) next to Maxwell.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist\tools -Force | Out-Null
+          Copy-Item -LiteralPath tools\package.json, tools\package-lock.json -Destination dist\tools
+          npm ci --prefix dist\tools --ignore-scripts --no-audit --no-fund
+          node tools/master-windows.cjs
       - name: Portable .zip and checksum
         shell: pwsh
         run: |

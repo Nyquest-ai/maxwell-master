@@ -22,7 +22,7 @@ const DEFAULTS = Object.freeze({
   budget: { ...policy.DEFAULT_BUDGET }, taskMinutes: 45,
   schedule: { days: [0, 1, 2, 3, 4, 5, 6], from: 0, to: 24 }, pauseMinutes: 10,
   ci: { systems: ['windows', 'linux', 'mac-intel'], beforeMerge: true },
-  release: { after: 3, preview: true }, issues: true, digestHour: 18
+  release: { after: 3 }, issues: true, digestHour: 18
 });
 
 function check(ok, message) { if (!ok) throw Error(message); }
@@ -58,7 +58,7 @@ function checkSettings(input, old = DEFAULTS) {
     for (const need of policy.REQUIRED) check(systems.includes(need), 'Tests must run on ' + policy.REQUIRED.join(', ') + '.');
     s.ci = { systems, beforeMerge: v.ci.beforeMerge !== false };
   }
-  if (v.release) s.release = { after: Math.round(num(v.release.after, 1, 50, 3)), preview: v.release.preview !== false };
+  if (v.release) s.release = { after: Math.round(num(v.release.after, 1, 50, 3)) };
   if (v.issues !== undefined) s.issues = v.issues !== false;
   if (v.digestHour !== undefined) s.digestHour = Math.round(num(v.digestHour, 0, 23, 18));
   return s;
@@ -101,7 +101,7 @@ class MasterEngine {
     this.files = { settings: path.join(this.root, 'settings.json'), state: path.join(this.root, 'state.json'), log: path.join(this.root, 'log.jsonl') };
     this.deps = { git: mgit, agents, release, localTests, discover: () => require('./cli.cjs').discover(), now: Date.now, wait: ms => new Promise(r => setTimeout(r, ms)), ...deps };
     this.settings = checkSettings(readJson(this.files.settings, {}), DEFAULTS);
-    this.state = { status: 'off', step: '', item: '', reason: '', spent: { day: day(), today: 0, tasksToday: 0, failuresInARow: 0 }, release: null, previews: {}, digest: '', ...readJson(this.files.state, {}) };
+    this.state = { status: 'off', step: '', item: '', reason: '', spent: { day: day(), today: 0, tasksToday: 0, failuresInARow: 0 }, release: null, digest: '', ...readJson(this.files.state, {}) };
     if (['running', 'stopping'].includes(this.state.status)) this.state.status = 'off';
     this.backlog = new Backlog({ file: path.join(this.root, 'backlog.json') });
     this.recent = this.readLog(60);
@@ -252,7 +252,7 @@ class MasterEngine {
   async start() {
     check(this.settings.repo, 'Choose your Maxwell repository folder in Master settings first.');
     if (this.loop) return this.view();
-    await this.deps.git.inspect(this.settings.repo);
+    await this.target(this.settings.repo);
     this.stopAsked = false;
     this.abort = new AbortController();
     this.set('running', { reason: '' });
@@ -294,14 +294,21 @@ class MasterEngine {
     while (!this.stopAsked && this.deps.now() < end) await this.deps.wait(Math.min(5000, end - this.deps.now()));
   }
 
-  // A newer Master preview on GitHub (M1), checked at most twice a day.
+  // The Maxwell repository Master works on: a GitHub clone, and never Master's own
+  // repository, whose stable tags would publish Maxwell releases in the wrong place.
+  async target(dir) {
+    const t = await this.deps.git.inspect(dir);
+    check(t.slug.toLowerCase() !== require('./edition.cjs').EDITIONS.master.home.toLowerCase(), 'This is Maxwell Master’s own repository. Choose a clone of ' + require('./edition.cjs').EDITIONS.master.target + '.');
+    return t;
+  }
+
+  // A newer Master preview on GitHub (M1, from Master's own repository), checked at most twice a day.
   async checkUpdate({ force = false } = {}) {
     if (!force && this.deps.now() - (this.state.updateChecked || 0) < 12 * 3_600_000) return this.state.update || null;
     this.state.updateChecked = this.deps.now();
     try {
-      const slug = this.settings.repo ? (await this.deps.git.inspect(this.settings.repo)).slug : undefined;
       const pkg = require('../package.json');
-      this.state.update = await (this.deps.checkUpdate || require('./master-update.cjs').check)({ repo: slug, current: pkg.maxwellLabel || pkg.version });
+      this.state.update = await (this.deps.checkUpdate || require('./master-update.cjs').check)({ current: pkg.maxwellLabel || pkg.version });
     } catch (e) { this.log('note', { text: 'Could not check for a Master preview: ' + e.message }); }
     this.changed();
     return this.state.update;
@@ -317,13 +324,6 @@ class MasterEngine {
     for (const r of c.reruns || []) this.log('rerun', { item: 'Release ' + c.version, why: r.why, url: c.url });
     this.state.release = { version: c.version, commit: c.commit, checks: c.checks, url: c.url, items: c.items, status: c.ok ? 'awaiting approval' : 'tests failed', detail: c.detail || '', at: this.deps.now() };
     this.log('release', { version: c.version, ok: c.ok });
-    if (c.ok && this.settings.release.preview) {
-      const n = (this.state.previews[c.version] || 0) + 1;
-      const tag = await this.deps.release.preview({ repo: this.settings.repo, release: this.state.release, number: n });
-      this.state.previews[c.version] = n;
-      this.state.release.preview = tag;
-      this.log('preview', { tag });
-    }
     this.changed();
     this.alert(c.ok ? 'Maxwell ' + c.version + ' is ready for your approval' : 'Release candidate ' + c.version + ' failed its tests',
       c.ok ? merged.length + ' changes, tested on every system. Approve it in Maxwell Master to publish.' : String(c.detail || c.url).slice(0, 500));
@@ -381,7 +381,7 @@ class MasterEngine {
       case 'masterRepo': {
         const dir = await this.host.dialog.directory();
         if (!dir) return this.view();
-        await this.deps.git.inspect(dir);
+        await this.target(dir);
         this.settings = checkSettings({ repo: dir }, this.settings);
         writeJson(this.files.settings, this.settings);
         return this.view();

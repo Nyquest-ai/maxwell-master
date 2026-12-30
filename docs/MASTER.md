@@ -1,7 +1,7 @@
 # Maxwell Master
 
 Maxwell Master is the edition of Maxwell that builds Maxwell. It runs a continuous
-improvement loop over this repository: it finds what to improve, has coding assistants
+improvement loop over Maxwell's repository ([Nyquest-ai/maxwell](https://github.com/Nyquest-ai/maxwell)): it finds what to improve, has coding assistants
 make the change on a branch, tests it on every system, has a second assistant review it,
 documents it, and prepares the next release.
 
@@ -11,6 +11,11 @@ the repository you point it at. Use the standard Maxwell for daily work.
 
 ## How it relates to Maxwell
 
+- **Its own repository.** Master lives here, in
+  [Nyquest-ai/maxwell-master](https://github.com/Nyquest-ai/maxwell-master), and works on a
+  clone of [Nyquest-ai/maxwell](https://github.com/Nyquest-ai/maxwell). Maxwell's repository
+  never contains Master's code; the changes and releases Master prepares are ordinary
+  Maxwell changes. Master refuses to work on its own repository.
 - **One codebase.** Master is Maxwell plus the modules below, switched on by the build
   (`maxwellEdition: "master"` in the packaged `package.json`). A packaged standard
   Maxwell cannot be turned into Master by an environment variable; a source checkout can
@@ -19,10 +24,11 @@ the repository you point it at. Use the standard Maxwell for daily work.
   `Maxwell Master` beside Maxwell's, its app ID is `Maxwell.Master` and its projects are
   in `Documents/Maxwell Master`. It runs alongside a standard Maxwell without sharing
   anything.
-- **Its own release channel.** Master builds are GitHub pre-releases tagged
-  `master-v<version>`. Standard Maxwell checks `releases/latest`, which never returns a
-  pre-release, so nothing Master publishes reaches everyday users unless it is a stable
-  release.
+- **Its own releases.** Master builds are pre-releases in this repository, tagged
+  `master-v<version>-rc.<n>`, and Master checks here for a newer one. Maxwell's own
+  releases and update checks are in Maxwell's repository, so a Master build never reaches
+  everyday users. This repository's copy of the release workflow builds and tests but never
+  publishes.
 
 ## The loop
 
@@ -53,8 +59,9 @@ effect (git, GitHub, assistants, spending) goes through one place that the polic
 8. **Document.** Release notes, the changelog, the guide and `PLAN.md` are updated from
    the merged items, and `npm run check` keeps them consistent.
 9. **Release.** When `next` has enough, or on a schedule, Master cuts a release candidate:
-   version bump, notes, full CI, and a `master-v…` pre-release that Master itself updates
-   to. A **stable** release is the same commit tagged `v…`, which needs your approval.
+   version bump, notes and full CI on `next` in Maxwell's repository; the test run keeps the
+   builds for you to try. A **stable** release is that commit on `main` tagged `v…`, which
+   needs your approval.
 10. **Report.** A digest on the Board (and Telegram, if connected): what was done, what is
     waiting for you, what it cost.
 
@@ -63,8 +70,7 @@ effect (git, GitHub, assistants, spending) goes through one place that the polic
 - **Never on `main` directly.** Master works on `master/*` branches and `next`; `main` and
   `v*` tags change only through a release you approved.
 - **Stable releases need you.** Approval is for one version at one commit; any later
-  change cancels it. Preview (`master-v…`) releases need passing CI on every required
-  system.
+  change cancels it, and it needs passing CI on every required system.
 - **Protected files need you.** A change that touches the updater, installer, build and
   release tools, fuses, the vault, permission and command checks, folder protection,
   preloads, GitHub workflows, `SECURITY.md`, `LICENSE`, `NOTICE`, dependencies, or
@@ -82,10 +88,12 @@ effect (git, GitHub, assistants, spending) goes through one place that the polic
 ## Using it
 
 1. **Get Maxwell Master.** Download the newest `Maxwell Master …-rc.N` pre-release from
-   GitHub (Windows `.zip`, Linux `.tar.gz`, macOS `.dmg`), or run it from a clone:
-   `MAXWELL_EDITION=master npm start`. It has its own profile, so your everyday Maxwell is
-   untouched.
-2. **Get ready.** You need a clone of Maxwell with `npm ci` done, GitHub CLI (`gh`) signed in
+   [this repository's releases](https://github.com/Nyquest-ai/maxwell-master/releases)
+   (Windows `.zip`, Linux `.tar.gz`, macOS `.dmg`), or build and install it from a clone of
+   this repository (below), or run it from the clone: `MAXWELL_EDITION=master npm start`. It
+   has its own profile, so your everyday Maxwell is untouched.
+2. **Get ready.** You need a clone of **Maxwell** (`Nyquest-ai/maxwell`, not this repository)
+   with `npm ci` done, GitHub CLI (`gh`) signed in
    with push access to that repository, and Claude Code and Codex signed in (Connections).
    One of them works and the other reviews.
 3. **Open the Master tab** in the side panel, choose the repository, and look at
@@ -101,6 +109,35 @@ effect (git, GitHub, assistants, spending) goes through one place that the polic
    **Overview**. Approving needs a second click and publishes exactly the version and commit
    that passed its tests.
 
+### Installing from a clone on Windows
+
+```
+npm ci
+mkdir dist\tools; copy tools\package*.json dist\tools; npm ci --prefix dist\tools --ignore-scripts
+node build.cjs --master
+node tools/master-windows.cjs --install
+```
+
+This installs Master for your user in `%LOCALAPPDATA%\Programs\Maxwell Master` with a Start
+menu shortcut, beside Maxwell and never over it. Run the last line again to update (close
+Master first); `node tools/master-windows.cjs --uninstall` removes it and keeps your Master
+profile and projects. On macOS and Linux use `node tools/build-mac.cjs --master` or
+`node tools/build-linux.cjs --master`.
+
+### Keeping Master up to date with Maxwell
+
+Master is Maxwell plus its own modules, so it takes in Maxwell's changes from upstream:
+
+```
+git remote add upstream https://github.com/Nyquest-ai/maxwell.git   (once)
+git pull upstream main
+npm run verify
+```
+
+A Master preview is a tested commit of this repository's `main` tagged
+`master-v<x.y.z>-rc.<n>`; `.github/workflows/master.yml` builds every system and publishes
+it as a pre-release.
+
 From a terminal, `node tools/master.cjs --issues` runs the intake and shows what Master
 would do next, without running anything.
 
@@ -113,12 +150,12 @@ would do next, without running anything.
 | Backlog, intake, one cycle | `src/master-backlog.cjs`, `src/master-intake.cjs`, `src/master-cycle.cjs` |
 | Worktrees, commits, pushes, pull requests, GitHub test runs and re-runs | `src/master-git.cjs` |
 | Worker and reviewer runs (Claude Code, Codex) | `src/master-agents.cjs` |
-| Release candidates, previews, stable publishing | `src/master-release.cjs` |
+| Release candidates and stable publishing | `src/master-release.cjs` |
 | Learning from results | `src/master-learn.cjs` |
 | The loop, schedule, digest, alerts and window ops | `src/master-engine.cjs` |
 | Preview updates | `src/master-update.cjs` |
 | Master tab and window | `src/master-ui.js` |
-| Master builds (`--master`) and the preview workflow | `build.cjs`, `tools/build-linux.cjs`, `tools/build-mac.cjs`, `.github/workflows/master.yml` |
+| Master builds (`--master`), the Windows install and the preview workflow | `build.cjs`, `tools/master-windows.cjs`, `tools/build-linux.cjs`, `tools/build-mac.cjs`, `.github/workflows/master.yml` |
 | Tests | `test/master.test.cjs`, `test/master-engine.test.cjs`, `test/master-smoke.cjs` |
 
 ## How the assistants are limited
@@ -141,7 +178,10 @@ the limiting; it never bypasses it.
 
 ## Milestones
 
-All six were built on 2026-12-30 on the `master-edition` branch.
+All six were built on 2026-12-30 on the `master-edition` branch of Maxwell's repository.
+The same day Master moved to its own repository (this one), so that Maxwell's repository
+never carries Master's code: Master's previews and updates now come from here, and its
+release candidates in Maxwell's repository are tested builds rather than Master previews.
 
 - **M0 · Foundation** — done. The edition switch, the policy, the backlog, intake, the
   cycle and `tools/master.cjs`.
@@ -157,8 +197,8 @@ All six were built on 2026-12-30 on the `master-edition` branch.
   request.
 - **M3 · Release train** — done. After the set number of merged changes: the next version
   in every release file, notes, What's new, changelog and plan written from the merged
-  items, tested on every system, tagged as a Master preview, and published as a stable
-  release only after your approval (main fast-forwards; it is never overwritten).
+  items, tested on every system, and published as a stable release only after your
+  approval (main fast-forwards; it is never overwritten).
 - **M4 · Continuous mode** — done. Working hours (also past midnight), rest between tasks,
   budgets that pause with an alert, a daily digest (in the app and on Telegram),
   failed GitHub runs read for flaky tests, and runs that failed only because of GitHub's
@@ -169,5 +209,5 @@ All six were built on 2026-12-30 on the `master-edition` branch.
   that failed once is tried again after three days with notes from the earlier attempts,
   one that failed twice stays parked for you; a merge you revert on `next` counts against it.
 
-Still to do with real use: the first real loop on this repository, watching costs against
+Still to do with real use: the first real loop on Maxwell's repository, watching costs against
 the budget, and tuning briefs from the first reviews.

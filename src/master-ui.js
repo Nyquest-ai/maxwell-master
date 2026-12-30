@@ -41,9 +41,9 @@ const masterUI=(()=>{
   function overview(){
     const r=data.release;
     const rel=!r?'<p class="sub">No release candidate yet. Master prepares one after '+data.settings.release.after+' merged changes.</p>':
-      `<div class="masterCard"><b>Maxwell ${esc(r.version)}</b> · ${esc(r.status)}<br><small>${(r.items||[]).length} changes · commit ${esc(String(r.commit).slice(0,10))}${r.preview?' · preview '+esc(r.preview):''}</small>
+      `<div class="masterCard"><b>Maxwell ${esc(r.version)}</b> · ${esc(r.status)}<br><small>${(r.items||[]).length} changes · commit ${esc(String(r.commit).slice(0,10))}</small>
        <br><small>Tests: ${Object.entries(r.checks||{}).map(([s,ok])=>esc(s)+' '+(ok===true?'passed':ok===false?'failed':'not run')).join(', ')}</small>
-       ${r.url?'<br>'+btn('openExternal','external','Test run on GitHub','link','',r.url):''}
+       ${r.url?'<br>'+btn('openExternal','external','Test run and builds on GitHub','link','',r.url):''}
        ${r.status==='awaiting approval'?'<div class="row masterApprove">'+btn('masterApprove','check',confirm==='approve'?'Publish '+esc(r.version)+' to everyone: click again':'Approve and publish','primary','Moves main to this commit and tags v'+r.version+'; GitHub builds and publishes it')+'</div>':''}</div>`;
     const up=data.update?'<div class="notice">'+icon('spark')+'<span>Maxwell Master '+esc(data.update.label)+' is available (you run '+esc(data.label)+'). '+(data.update.url?btn('openExternal','external','Open the release','link','',data.update.url):'')+' Pause Master before you replace it.</span></div>':'';
     return up+`<div class="notice warn">${icon('info')}<span>${esc(data.notice)}</span></div>
@@ -84,7 +84,6 @@ const masterUI=(()=>{
       <div class="row">${DAYS.map((d,i)=>'<label class="inline"><input type="checkbox" class="msDay" value="'+i+'" '+(s.schedule.days.includes(i)?'checked':'')+'> '+d+'</label>').join('')}</div>
       <label class="inline"><input type="checkbox" id="msCi" ${s.ci.beforeMerge?'checked':''}> Test on GitHub before merging (${['windows','linux','mac-intel','mac-arm'].map(x=>'<label class="inline"><input type="checkbox" class="msSys" value="'+x+'" '+(s.ci.systems.includes(x)?'checked':'')+' '+(['windows','linux','mac-intel'].includes(x)?'disabled':'')+'> '+x+'</label>').join(' ')})</label>
       <label>Release candidate after merged changes ${n('msAfter',s.release.after,1,50)}</label>
-      <label class="inline"><input type="checkbox" id="msPreview" ${s.release.preview?'checked':''}> Publish passing candidates as Master previews (pre-releases only Maxwell Master installs)</label>
       <label class="inline"><input type="checkbox" id="msIssues" ${s.issues?'checked':''}> Read open GitHub issues (as proposals; label one master:ok to approve it)</label>
       <label>Daily digest at hour ${n('msDigest',s.digestHour,0,23)}</label>
       <small>Stable releases always wait for your approval. Changes to protected files (updater, installer, release tools, permissions, workflows, dependencies, Master's own rules) always become pull requests.</small></div>`;
@@ -95,7 +94,7 @@ const masterUI=(()=>{
       budget:{dailyUsd:+v('msDaily'),perTaskUsd:+v('msTask'),tasksPerDay:+v('msTasks'),failuresInARow:+v('msFails')},
       taskMinutes:+v('msMinutes'),pauseMinutes:+v('msPause'),schedule:{from:+v('msFrom'),to:+v('msTo'),days:[...document.querySelectorAll('.msDay:checked')].map(x=>+x.value)},
       ci:{beforeMerge:on('msCi'),systems:[...document.querySelectorAll('.msSys:checked')].map(x=>x.value)},
-      release:{after:+v('msAfter'),preview:on('msPreview')},issues:on('msIssues'),digestHour:+v('msDigest')};
+      release:{after:+v('msAfter')},issues:on('msIssues'),digestHour:+v('msDigest')};
   }
   function draw(){
     if(!data)return;

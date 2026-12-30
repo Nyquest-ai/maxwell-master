@@ -347,10 +347,12 @@ jobs:
 
   publish:
     # Only a pushed tag publishes; a dry run stops after the build. Windows, Linux and the Intel
-    # Mac must pass. The Apple silicon Mac must not fail: when it passes its disk image is added,
+    # Mac must pass. Only Maxwell's own repository publishes: in Maxwell Master's repository
+    # this workflow only builds and tests. The Apple silicon Mac must not fail: when it passes its disk image is added,
     # and when no GitHub runner took it (cancelled) the release goes out without it.
     if: >-
       always() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.repository == 'Nyquest-ai/maxwell' &&
       needs.build.result == 'success' && needs.linux.result == 'success' &&
       needs.mac.result == 'success' && needs.mac-arm.result != 'failure'
     needs: [build, linux, mac, mac-arm]

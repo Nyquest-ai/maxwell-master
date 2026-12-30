@@ -1,3 +1,25 @@
+# Maxwell Master
+
+> **Not for everyday use.** Maxwell Master works on its own for hours to improve
+> [Maxwell](https://github.com/Nyquest-ai/maxwell): it spends tokens from the accounts you
+> connect and pushes branches to the Maxwell repository you choose. For daily work, use
+> [Maxwell](https://github.com/Nyquest-ai/maxwell/releases/latest).
+
+Maxwell Master is the edition of Maxwell that builds Maxwell. It finds what to improve
+(coverage gaps, flaky tests, the plan, GitHub issues you approve), has one coding assistant
+make each change on its own branch, tests it on Windows, Linux and macOS, has a second
+assistant review it, merges it into Maxwell's `next` branch, writes the release notes and
+prepares the next release. Stable Maxwell releases are published only after the
+maintainer approves that exact version and commit.
+
+- **How it works, the safety rules, and how to install and run it:** [docs/MASTER.md](docs/MASTER.md)
+- **Downloads:** [Maxwell Master pre-releases](https://github.com/Nyquest-ai/maxwell-master/releases) (Windows, Linux, macOS)
+- **This repository** is Maxwell plus Master's modules, kept up to date from
+  [Nyquest-ai/maxwell](https://github.com/Nyquest-ai/maxwell). Everything below is
+  Maxwell's own README.
+
+---
+
 <p align="center">
   <img src="branding/maxwell/maxwell-wordmark.svg" alt="Maxwell" width="300">
 </p>
