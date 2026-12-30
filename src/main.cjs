@@ -94,6 +94,15 @@ else {
       // Failures, such as a private repository without a token, stay silent.
       // Maxwell Master never takes a stable Maxwell update; its own channel comes in M1.
       const updates = edition.master ? { soon() {}, stop() {} } : require('./update-check.cjs').startChecks({ host, alive: () => !win.isDestroyed() });
+      // Maxwell Master's own previews: the installed copy on Windows checks every hour,
+      // downloads a newer one and installs it when idle or on quit (master-selfupdate.cjs).
+      if (host.master) {
+        const selfUpdate = require('./master-selfupdate.cjs');
+        host.master.afterStart(selfUpdate.result());
+        const auto = selfUpdate.startAuto({ engine: host.master, host, app, win, hiddenArg: require('./desktop-shell.cjs').HIDDEN_ARG });
+        if (selfUpdate.installed()) host.master.selfUpdates = { installDir: selfUpdate.installDir(), install: () => auto.install() };
+        win.once('closed', () => auto.stop());
+      }
       const front = () => { updates.soon()?.catch?.(() => {}); };
       win.on('focus', front);
       win.once('closed', () => { updates.stop(); win.removeListener('focus', front); });

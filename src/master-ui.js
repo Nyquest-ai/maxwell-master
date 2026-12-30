@@ -47,7 +47,10 @@ const masterUI=(()=>{
        <br><small>Tests: ${Object.entries(r.checks||{}).map(([s,ok])=>esc(s)+' '+(ok===true?'passed':ok===false?'failed':'not run')).join(', ')}</small>
        ${r.url?'<br>'+btn('openExternal','external','Test run and builds on GitHub','link','',r.url):''}
        ${r.status==='awaiting approval'?'<div class="row masterApprove">'+btn('masterApprove','check',confirm==='approve'?'Publish '+esc(r.version)+' to everyone: click again':'Approve and publish','primary','Moves main to this commit and tags v'+r.version+'; GitHub builds and publishes it')+'</div>':''}</div>`;
-    const up=data.update?'<div class="notice">'+icon('spark')+'<span>Maxwell Master '+esc(data.update.label)+' is available (you run '+esc(data.label)+'). '+(data.update.url?btn('openExternal','external','Open the release','link','',data.update.url):'')+' Pause Master before you replace it.</span></div>':'';
+    // The installed copy on Windows downloads a newer preview and installs it itself when idle;
+    // elsewhere Master links the release.
+    const up=data.staged?'<div class="notice">'+icon('spark')+'<span>Maxwell Master '+esc(data.staged)+' is downloaded and checked (you run '+esc(data.label)+'). It installs itself and reopens when Master is idle, or when you quit. '+btn('masterUpdateInstall','sync','Restart now','link','Close Master, install '+data.staged+' and open it again')+'</span></div>':
+      data.update?'<div class="notice">'+icon('spark')+'<span>Maxwell Master '+esc(data.update.label)+' is available (you run '+esc(data.label)+'). '+(data.selfUpdates&&data.settings.autoUpdate!==false&&data.update.windows?'Master is downloading it and installs it when idle. ':(data.update.url?btn('openExternal','external','Open the release','link','',data.update.url):'')+' Pause Master before you replace it.')+'</span></div>':'';
     return up+`<div class="notice warn">${icon('info')}<span>${esc(data.notice)}</span></div>
       <p><b class="status ${esc(data.status)}">${esc(STATUS[data.status]||data.status)}</b>${data.step?' · '+esc(data.step):''}${data.item?' · '+esc(data.item):''}${data.reason?'<br><small>'+esc(data.reason)+'</small>':''}</p>
       <p class="sub">Today: ${money(data.spent.today)} of ${money(data.budget.dailyUsd)}, ${data.spent.tasksToday} of ${data.budget.tasksPerDay} tasks${data.spent.failuresInARow?', '+data.spent.failuresInARow+' failed in a row':''}. Repository: ${data.settings.repo?esc(data.settings.repo):'not chosen'}.</p>
@@ -88,6 +91,7 @@ const masterUI=(()=>{
       <label>Release candidate after merged changes ${n('msAfter',s.release.after,1,50)}</label>
       <label class="inline"><input type="checkbox" id="msIssues" ${s.issues?'checked':''}> Read open GitHub issues (as proposals; label one master:ok to approve it)</label>
       <label>Daily digest at hour ${n('msDigest',s.digestHour,0,23)}</label>
+      <label class="inline"><input type="checkbox" id="msAutoUpdate" ${s.autoUpdate!==false?'checked':''}> Update Maxwell Master itself (Windows: downloads new previews and installs them when Master is idle)</label>
       <small>Stable releases always wait for your approval. Changes to protected files (updater, installer, release tools, permissions, workflows, dependencies, Master's own rules) always become pull requests.</small></div>`;
   }
   function collect(){
@@ -96,7 +100,7 @@ const masterUI=(()=>{
       budget:{dailyUsd:+v('msDaily'),perTaskUsd:+v('msTask'),tasksPerDay:+v('msTasks'),failuresInARow:+v('msFails')},
       taskMinutes:+v('msMinutes'),pauseMinutes:+v('msPause'),schedule:{from:+v('msFrom'),to:+v('msTo'),days:[...document.querySelectorAll('.msDay:checked')].map(x=>+x.value)},
       ci:{beforeMerge:on('msCi'),systems:[...document.querySelectorAll('.msSys:checked')].map(x=>x.value)},
-      release:{after:+v('msAfter')},issues:on('msIssues'),digestHour:+v('msDigest')};
+      release:{after:+v('msAfter')},issues:on('msIssues'),digestHour:+v('msDigest'),autoUpdate:on('msAutoUpdate')};
   }
   function draw(){
     if(!data)return;
@@ -127,7 +131,8 @@ const masterUI=(()=>{
     else if(op==='masterItem'){const [action,...key]=String(arg).split(':');data=await call('masterItem',{action,key:key.join(':')});}
     else if(op==='masterIntake'){say('Looking for work…');data=await call('masterIntake');}
     else if(op==='masterRelease'){say('Preparing a release candidate. Its tests on GitHub take a while.');data=await call('masterRelease');}
-    else if(op==='masterUpdate'){data=await call('masterUpdate');if(!data.update)done='This is the newest Master preview.';}
+    else if(op==='masterUpdate'){say('Checking for a new Master preview…');data=await call('masterUpdate');done=data.staged?'Maxwell Master '+data.staged+' is ready to install.':data.update?'Maxwell Master '+data.update.label+' is available.':'This is the newest Master preview.';}
+    else if(op==='masterUpdateInstall'){say('Installing… Maxwell Master closes and opens again.');data=await call('masterUpdateInstall');}
     else data=await call(op);
     sync(data);
     if(dlg.open&&dlg.querySelector('.masterBody'))draw();

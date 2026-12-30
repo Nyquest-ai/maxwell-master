@@ -119,8 +119,9 @@ node tools/master-windows.cjs --install
 ```
 
 This installs Master for your user in `%LOCALAPPDATA%\Programs\Maxwell Master` with a Start
-menu shortcut, beside Maxwell and never over it. Run the last line again to update (close
-Master first); `node tools/master-windows.cjs --uninstall` removes it and keeps your Master
+menu shortcut, beside Maxwell and never over it. From then on it updates itself (below); you
+can also run the last line again to install your own build (close Master first).
+`node tools/master-windows.cjs --uninstall` removes it and keeps your Master
 profile and projects. On macOS and Linux use `node tools/build-mac.cjs --master` or
 `node tools/build-linux.cjs --master`.
 
@@ -138,6 +139,30 @@ A Master preview is a tested commit of this repository's `main` tagged
 `master-v<x.y.z>-rc.<n>`; `.github/workflows/master.yml` builds every system and publishes
 it as a pre-release.
 
+### Master updates itself (Windows)
+
+The installed copy (`%LOCALAPPDATA%\Programs\Maxwell Master\Maxwell.exe`) checks this
+repository's pre-releases a minute after it starts and then every hour, whether or not the
+loop runs. When there is a newer preview it downloads the Windows `.zip`, checks it against
+its `.sha256`, unpacks it beside the install in `Maxwell Master.update` and checks that it
+is a Master build of exactly that preview. Then it installs it:
+
+- **on its own when Master is idle:** no reply running, the loop between steps (or not
+  running), and the window not in use (in the tray, minimized or in the background);
+- **when you quit Master**; or
+- **with Restart now** on the Master tab.
+
+A hidden waiter waits for Master to close, moves the old copy to `Maxwell Master.previous`,
+moves the new one in, removes the old one and opens Master again. If the loop was running,
+it carries on. If the new copy can't go in, the old one goes back and Master says so;
+after two failed tries Master stops installing that preview on its own. Each step is in
+`update.log` in the Master profile's `master` folder. Turn it off with **Update Maxwell
+Master itself** in Master's settings. A portable folder, a source checkout, macOS and Linux
+show the release link instead.
+
+The first copy has to be installed once by hand (above), or by unpacking a preview's
+`.zip` so that `Maxwell.exe` is in `%LOCALAPPDATA%\Programs\Maxwell Master`.
+
 From a terminal, `node tools/master.cjs --issues` runs the intake and shows what Master
 would do next, without running anything.
 
@@ -153,10 +178,10 @@ would do next, without running anything.
 | Release candidates and stable publishing | `src/master-release.cjs` |
 | Learning from results | `src/master-learn.cjs` |
 | The loop, schedule, digest, alerts and window ops | `src/master-engine.cjs` |
-| Preview updates | `src/master-update.cjs` |
+| Preview updates, and installing them on Windows | `src/master-update.cjs`, `src/master-selfupdate.cjs` |
 | Master tab and window | `src/master-ui.js` |
 | Master builds (`--master`), the Windows install and the preview workflow | `build.cjs`, `tools/master-windows.cjs`, `tools/build-linux.cjs`, `tools/build-mac.cjs`, `.github/workflows/master.yml` |
-| Tests | `test/master.test.cjs`, `test/master-engine.test.cjs`, `test/master-smoke.cjs` |
+| Tests | `test/master.test.cjs`, `test/master-engine.test.cjs`, `test/master-selfupdate.test.cjs`, `test/master-smoke.cjs` |
 
 ## How the assistants are limited
 
