@@ -130,7 +130,10 @@ the limiting; it never bypasses it.
   `--strict-mcp-config`, tools `Read, Glob, Grep, Edit, Write, Bash` with
   `--permission-mode acceptEdits` (edits in the worktree only), and Bash allowed only for
   `npm run check`, `npm test`, `node --test`, `git status`, `git diff` and `git log`.
-  Any other command is refused, since nobody is there to approve it.
+  Any other command is refused, since nobody is there to approve it. Checked live on
+  2026-12-30 with Claude Code 2.1.358: writing outside the worktree with `node -e`, `curl` and
+  `git commit` were refused; commands Claude Code itself counts as read-only (such as
+  `whoami`) still run.
 - **Worker, Codex:** `--sandbox workspace-write` in the worktree, approvals never asked
   (so refused), `--ignore-user-config`.
 - **Reviewers:** read-only tools (`Read, Glob, Grep`, or Codex's `read-only` sandbox).
