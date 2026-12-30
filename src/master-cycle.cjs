@@ -5,6 +5,7 @@
 // is plain logic with tests. A dry run (the default) stops after choosing the item and
 // writing its brief, and changes nothing but the backlog file.
 const policy = require('./master-policy.cjs');
+const learn = require('./master-learn.cjs');
 
 const ATTEMPTS = 2;
 
@@ -22,7 +23,8 @@ function brief(item) {
     '- Add or update unit tests so they fail if the change broke. Never delete a test or weaken an assertion to make it pass.',
     '- Run npm run check and the affected tests (node --test test/<name>.test.cjs) before you finish.',
     '- Do not edit these protected files; if the task needs them, stop and explain why: ' + policy.PROTECTED.join(', ') + '.',
-    '- Finish with a short summary: what changed, which tests cover it, anything left for a maintainer.'
+    '- Finish with a short summary: what changed, which tests cover it, anything left for a maintainer.',
+    learn.lessons(item)
   ].filter(Boolean).join('\n');
 }
 
@@ -40,7 +42,7 @@ function intake(backlog, candidates) {
 }
 
 // spent: { today, tasksToday, failuresInARow } carried between cycles (US dollars).
-async function runCycle({ backlog, steps = {}, budget, spent = {}, dryRun = true, stopRequested = () => false, log = () => {} }) {
+async function runCycle({ backlog, steps = {}, budget, spent = {}, dryRun = true, stopRequested = () => false, log = () => {}, adjust }) {
   const tally = { today: spent.today || 0, task: 0, tasksToday: spent.tasksToday || 0, failuresInARow: spent.failuresInARow || 0 };
   const done = (state, extra = {}) => { backlog.save(); return { state, spent: { today: tally.today, tasksToday: tally.tasksToday, failuresInARow: tally.failuresInARow }, ...extra }; };
   const charge = r => { const c = Number(r?.cost) || 0; tally.today += c; tally.task += c; return r; };
@@ -51,15 +53,17 @@ async function runCycle({ backlog, steps = {}, budget, spent = {}, dryRun = true
 
   const allowed = policy.budgetCheck(tally, budget);
   if (!allowed.ok) { log('paused', { reason: allowed.reason }); return done('paused', { reason: allowed.reason, added }); }
-  const next = backlog.next();
+  const next = backlog.next(adjust);
   if (!next) return done('idle', { added });
   const item = backlog.get(next.key);
   const text = brief(item);
   if (dryRun) { log('planned', { key: item.key, title: item.title }); return done('planned', { added, item: item.key, title: item.title, brief: text }); }
 
   tally.tasksToday++;
+  const note = (outcome, attempt, text) => learn.record(item, { assistant: work?.assistant || item.worker, attempt, outcome, cost: tally.task, note: text });
   const fail = (why) => {
     tally.failuresInARow++;
+    note('parked', 0, why);
     if (['working', 'verifying', 'reviewing'].includes(item.state)) backlog.move(item.key, 'parked', why);
     log('parked', { key: item.key, why });
     return done('parked', { added, item: item.key, reason: why });
@@ -76,21 +80,25 @@ async function runCycle({ backlog, steps = {}, budget, spent = {}, dryRun = true
 
     backlog.move(item.key, 'verifying');
     const verified = charge(await steps.verify(item, work).catch(e => ({ ok: false, detail: e.message })));
-    if (!verified?.ok) { findings = 'Tests failed:\n' + String(verified?.detail || '').slice(0, 4000); backlog.move(item.key, 'working', 'Tests failed'); continue; }
+    if (!verified?.ok) { findings = 'Tests failed:\n' + String(verified?.detail || '').slice(0, 4000); note('verify-failed', attempt, findings); backlog.move(item.key, 'working', 'Tests failed'); continue; }
 
     backlog.move(item.key, 'reviewing');
     const review = charge(await steps.review(item, work).catch(e => ({ approved: false, findings: 'The review failed: ' + e.message })));
-    if (!review?.approved) { findings = 'The reviewer asked for changes:\n' + String(review?.findings || '').slice(0, 4000); backlog.move(item.key, 'working', 'Review asked for changes'); continue; }
+    if (!review?.approved) { findings = 'The reviewer asked for changes:\n' + String(review?.findings || '').slice(0, 4000); note('review-failed', attempt, findings); backlog.move(item.key, 'working', 'Review asked for changes'); continue; }
+    Object.assign(item, { worker: work.assistant || item.worker, branch: work.branch || item.branch, summary: String(work.summary || '').slice(0, 2000) });
 
     const decision = policy.classify(work.change);
     if (decision.risk === 'low' && steps.integrate) {
-      await steps.integrate(item, work, decision);
+      const merge = await steps.integrate(item, work, decision);
+      if (typeof merge === 'string') item.merge = merge;
+      note('merged', attempt, '');
       backlog.move(item.key, 'merged', 'Merged into next');
       tally.failuresInARow = 0;
       log('merged', { key: item.key });
       return done('merged', { added, item: item.key });
     }
-    if (steps.propose) await steps.propose(item, work, decision);
+    if (steps.propose) { const pr = await steps.propose(item, work, decision); if (typeof pr === 'string') item.pr = pr; }
+    note('waiting', attempt, decision.reasons.join(' '));
     backlog.move(item.key, 'waiting', decision.reasons.join(' ') || 'Waiting for a maintainer');
     tally.failuresInARow = 0;
     log('waiting', { key: item.key, reasons: decision.reasons });

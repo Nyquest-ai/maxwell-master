@@ -27,4 +27,7 @@ const notesFile = (root, version) => {
   return fs.existsSync(committed) || !fs.existsSync(local) ? committed : local;
 };
 
-module.exports = { setupName, copies, linuxNames, macName, macNames, MAC_ARCHES, releaseTitle, notesFile };
+// Maxwell Master previews (docs/MASTER.md): label is the tag without master-v, such as 1.2.0-rc.1.
+const masterLabel = (env = process.env, version = require('../package.json').version) => /^\d+\.\d+\.\d+(-rc\.\d{1,3})?$/.test(env.MASTER_LABEL || '') ? env.MASTER_LABEL : version;
+const masterName = (label, platform, ext) => 'Maxwell-Master-' + label + '-' + platform + ext;
+module.exports = { masterLabel, masterName, setupName, copies, linuxNames, macName, macNames, MAC_ARCHES, releaseTitle, notesFile };

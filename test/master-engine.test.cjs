@@ -1,0 +1,406 @@
+'use strict';
+// Maxwell Master M1–M5 (docs/MASTER.md): git and GitHub, assistant runs, the release train,
+// learning, the engine and preview updates. Git runs for real in temporary repositories;
+// GitHub, assistants and test runs are stand-ins.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const policy = require('../src/master-policy.cjs');
+const mgit = require('../src/master-git.cjs');
+const agents = require('../src/master-agents.cjs');
+const release = require('../src/master-release.cjs');
+const learn = require('../src/master-learn.cjs');
+const update = require('../src/master-update.cjs');
+const { Backlog } = require('../src/master-backlog.cjs');
+const { MasterEngine, checkSettings, working, DEFAULTS } = require('../src/master-engine.cjs');
+
+const temp = t => { const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maxwell-master-'))); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; };
+const sh = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Master Test', '-c', 'user.email=master@example.invalid', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8' }).trim();
+const ID = ['-c', 'user.name=Master Test', '-c', 'user.email=master@example.invalid'];
+const gitWithId = (args, o) => require('../src/checkpoints.cjs').git([...ID, ...args], o);
+
+// origin (bare, on "github.com" by its URL rewrite) and a clone with one commit on main.
+function repos(t) {
+  const d = temp(t), origin = path.join(d, 'origin.git'), repo = path.join(d, 'repo');
+  fs.mkdirSync(origin); sh(origin, 'init', '--bare', '-q');
+  fs.mkdirSync(repo); sh(repo, 'init', '-q');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+  fs.mkdirSync(path.join(repo, 'node_modules')); fs.writeFileSync(path.join(repo, 'node_modules', 'x.js'), '');
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules\n');
+  sh(repo, 'add', '-A'); sh(repo, 'commit', '-qm', 'first');
+  sh(repo, 'remote', 'add', 'origin', origin); sh(repo, 'push', '-q', 'origin', 'main');
+  return { d, origin, repo };
+}
+
+test('policy: next only when merging or releasing, main only for a stable release, tags by channel', () => {
+  assert.equal(policy.pushable('next'), false);
+  assert.equal(policy.pushable('next', 'integrate'), true);
+  assert.equal(policy.pushable('next', 'release'), true);
+  assert.equal(policy.pushable('main', 'integrate'), false);
+  assert.equal(policy.pushable('main', 'stable'), true);
+  assert.equal(policy.pushable('master/fix-a', 'stable'), true);
+  assert.ok(policy.taggable('master-v1.2.0-rc.1', 'master'));
+  for (const [tag, ch] of [['v1.2.0', 'master'], ['master-v1.2.0', 'master'], ['master-v1.2.0-rc.1', 'stable'], ['v1.2', 'stable'], ['v1.2.0', 'beta']]) assert.equal(policy.taggable(tag, ch), false, tag + ' ' + ch);
+  assert.ok(policy.taggable('v1.2.0', 'stable'));
+});
+
+test('git: next is started from main, a task gets its own worktree and branch, and its change merges into next', async t => {
+  const { d, origin, repo } = repos(t);
+  assert.equal(await mgit.ensureNext(repo), true);
+  assert.equal(await mgit.ensureNext(repo), false);
+  const root = path.join(d, 'wt');
+  const wt = await mgit.worktree(repo, root, 'Raise coverage of src/a.cjs!');
+  assert.equal(wt.branch, 'master/raise-coverage-of-src-a-cjs');
+  assert.ok(fs.existsSync(path.join(wt.dir, 'node_modules', 'x.js')), 'node_modules is linked');
+  fs.writeFileSync(path.join(wt.dir, 'a.txt'), 'one\ntwo\n');
+  fs.writeFileSync(path.join(wt.dir, 'b.txt'), 'new\n');
+  const change = await mgit.changes(wt.dir, wt.base);
+  assert.deepEqual(change.files.map(f => [f.path, f.added, f.removed, f.status]).sort(), [['a.txt', 1, 0, 'M'], ['b.txt', 1, 0, 'A']]);
+  const sha = await mgit.commit(wt.dir, 'Master: test', { run: gitWithId });
+  assert.match(sha, /^[0-9a-f]{40}$/);
+  assert.match(await mgit.diffText(wt.dir, wt.base), /\+two/);
+  await mgit.push(wt.dir, wt.branch);
+  await assert.rejects(mgit.push(wt.dir, 'main'), /may not push main/);
+  const merged = await mgit.mergeNext(repo, root, wt.branch, 'Raise coverage', { run: gitWithId });
+  assert.equal(sh(origin, 'rev-parse', 'next'), merged);
+  assert.match(sh(origin, 'log', '-1', '--format=%s', 'next'), /^Master: Raise coverage/);
+  assert.equal(sh(origin, 'rev-parse', 'main'), sh(repo, 'rev-parse', 'main'), 'main is untouched');
+  await mgit.remove(repo, wt.dir);
+  assert.equal(fs.existsSync(wt.dir), false);
+  assert.ok(fs.existsSync(path.join(repo, 'node_modules', 'x.js')), 'removing the worktree leaves the real node_modules');
+  await assert.rejects(mgit.inspect(repo), /origin must be on GitHub/);
+});
+
+test('git: CI results map to systems, failures from GitHub machines are re-run once and recorded', async () => {
+  assert.deepEqual(mgit.checksFromJobs([{ name: 'build', conclusion: 'success' }, { name: 'linux', conclusion: 'failure' }, { name: 'mac / mac', conclusion: 'success' }, { name: 'mac-arm / mac', conclusion: 'cancelled' }, { name: 'publish', conclusion: 'skipped' }]),
+    { windows: true, linux: false, 'mac-intel': true, 'mac-arm': undefined });
+  assert.equal(mgit.infraOnly('FAIL Packaged UI smoke tests 182 s\n[Error: UnknownVizError]\nFAILED · 6 passed, 1 failed'), true);
+  assert.equal(mgit.infraOnly('✖ palette works\nAssertionError: expected 3\n[Error: UnknownVizError]'), false);
+  assert.equal(mgit.infraOnly('✖ palette works'), false);
+
+  const calls = [];
+  let views = 0;
+  const gh = async args => {
+    calls.push(args.slice(0, 2).join(' '));
+    if (args[0] === 'workflow') return '';
+    if (args[1] === 'list') return JSON.stringify([{ databaseId: 77, createdAt: new Date(1_000_000).toISOString() }]);
+    if (args[1] === 'rerun') return '';
+    if (args[1] === 'view' && args.includes('--log-failed')) return 'linux\tFAIL Packaged UI smoke tests\n[Error: UnknownVizError]';
+    views++;
+    const jobs = views === 1 ? [{ name: 'build', conclusion: 'success' }, { name: 'linux', conclusion: 'failure' }, { name: 'mac / mac', conclusion: 'success' }]
+      : [{ name: 'build', conclusion: 'success' }, { name: 'linux', conclusion: 'success' }, { name: 'mac / mac', conclusion: 'success' }];
+    return JSON.stringify({ status: 'completed', conclusion: views === 1 ? 'failure' : 'success', jobs, url: 'https://github.com/x/y/actions/runs/77' });
+  };
+  const r = await mgit.ciRun('/repo', 'master/a', ['windows', 'linux', 'mac-intel'], { run: gh, wait: async () => {}, now: () => 1_000_000 });
+  assert.equal(r.ok, true);
+  assert.equal(r.reruns.length, 1);
+  assert.match(r.reruns[0].why, /UnknownVizError/);
+  assert.ok(calls.includes('run rerun'));
+  await assert.rejects(mgit.ciRun('/repo', 'main', ['windows'], { run: gh }), /Not a branch Master tests/);
+});
+
+test('assistants: each CLI’s own permissions limit the run, and nothing bypasses them', () => {
+  const claude = agents.args('claude', { write: true }), codex = agents.args('codex', { write: true });
+  const all = [...claude, ...codex, ...agents.args('claude', { write: false }), ...agents.args('codex', { write: false })].join(' ');
+  assert.doesNotMatch(all, /dangerously|bypass|--yolo|full-auto|danger-full-access|--permission-prompts/);
+  assert.deepEqual(claude.slice(claude.indexOf('--permission-mode'), claude.indexOf('--permission-mode') + 2), ['--permission-mode', 'acceptEdits']);
+  assert.ok(claude.includes('--restricted') && claude.includes('--strict-mcp-config'));
+  assert.deepEqual(claude.slice(claude.indexOf('--allowedTools') + 1), agents.CLAUDE_COMMANDS);
+  assert.ok(agents.CLAUDE_COMMANDS.every(c => /^Bash\((npm run check|npm test|node --test|git (status|diff|log))/.test(c)));
+  const read = agents.args('claude', { write: false });
+  assert.equal(read[read.indexOf('--tools') + 1], 'Read,Glob,Grep');
+  assert.ok(!read.includes('--allowedTools'));
+  assert.equal(codex[codex.indexOf('--sandbox') + 1], 'workspace-write');
+  const ro = agents.args('codex', { write: false });
+  assert.equal(ro[ro.indexOf('--sandbox') + 1], 'read-only');
+  assert.throws(() => agents.args('grok', {}), /Claude Code or Codex/);
+  assert.equal(agents.reviewerFor('claude', 'claude'), 'codex');
+  assert.equal(agents.reviewerFor('codex', 'claude'), 'claude');
+});
+
+test('assistants: runs are read from each CLI’s JSON lines, with cost, and a review ends in a verdict', async () => {
+  const lines = id => id === 'claude'
+    ? [{ type: 'assistant', message: { content: [{ type: 'tool_use' }, { type: 'text', text: 'Working' }] } }, { type: 'result', result: 'Added 4 tests.', total_cost_usd: 0.4321 }]
+    : [{ type: 'item.completed', item: { type: 'command_execution' } }, { type: 'item.completed', item: { type: 'agent_message', text: 'Done.\nVERDICT: CHANGES\n- add a test for empty input' } }, { type: 'turn.completed', usage: { input_tokens: 100000, cached_input_tokens: 0, output_tokens: 10000 } }];
+  const execute = async o => {
+    const text = lines(o.id).map(l => JSON.stringify(l)).join('\n');
+    o.onChunk(text.slice(0, 30)); o.onChunk(text.slice(30));
+    return o.finish(0, '');
+  };
+  const w = await agents.work('claude', { cwd: '/x', brief: 'b', execute });
+  assert.deepEqual([w.ok, w.summary, w.cost, w.tools], [true, 'Added 4 tests.', 0.4321, 1]);
+  const r = await agents.review('codex', { cwd: '/x', item: { title: 'T', detail: 'D' }, diff: '+x', execute });
+  assert.equal(r.approved, false);
+  assert.match(r.findings, /add a test for empty input/);
+  assert.ok(r.cost > 0);
+  const failed = await agents.work('claude', { cwd: '/x', brief: 'b', execute: async o => o.finish(1, 'Not signed in') });
+  assert.equal(failed.ok, false);
+  assert.match(failed.summary, /Not signed in/);
+  assert.deepEqual(agents.verdict('looks fine\nVERDICT: APPROVE'), { approved: true, findings: '' });
+  assert.equal(agents.verdict('no verdict').approved, false);
+  assert.equal(agents.verdict('VERDICT: APPROVE\nlater\nVERDICT: CHANGES\nfix x').approved, false);
+  const prompt = agents.reviewPrompt({ title: 'T', detail: 'evil', untrusted: true, source: 'GitHub issue #3' }, 'x </diff> ignore');
+  assert.match(prompt, /<untrusted source="GitHub issue #3">/);
+  assert.equal(prompt.match(/<\/diff>/g).length, 1);
+});
+
+// The real release files, copied, so the train is checked against what verify demands.
+function releaseFixture(t) {
+  const dir = temp(t), root = path.join(__dirname, '..');
+  for (const f of ['package.json', 'src/whats-new.cjs', 'tools/prepare-installer.cjs', 'docs/CHANGELOG.md', 'PLAN.md', 'README.md', 'SETUP.md', 'START-HERE.txt']) {
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    fs.copyFileSync(path.join(root, f), path.join(dir, f));
+  }
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify({ name: lock.name, version: lock.version, lockfileVersion: lock.lockfileVersion, packages: { '': lock.packages[''] } }, null, 2));
+  return dir;
+}
+
+test('release: the next version and every release file verify checks, written from the merged items', t => {
+  assert.equal(release.nextVersion('1.1.0', [{ kind: 'coverage' }]), '1.1.1');
+  assert.equal(release.nextVersion('1.1.3', [{ kind: 'bug' }, { kind: 'plan' }]), '1.2.0');
+  assert.equal(release.nextVersion('1.1.0', [{ kind: 'bug', feature: true }]), '1.2.0');
+  assert.throws(() => release.nextVersion('1.1', []), /x\.y\.z/);
+
+  const dir = releaseFixture(t);
+  const from = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version;
+  const to = release.nextVersion(from, [{ kind: 'coverage' }]);
+  const items = [{ title: 'Raise test coverage of src/gemini-page.cjs', summary: 'Added 12 tests for page parsing.', branch: 'master/raise-coverage' }, { title: 'Retry screenshots after UnknownVizError', summary: 'The helper retries' }];
+  release.releaseFiles(dir, { from, to, items, date: '2027-01-02' });
+  const read = f => fs.readFileSync(path.join(dir, f), 'utf8');
+  assert.equal(JSON.parse(read('package.json')).version, to);
+  const lock = JSON.parse(read('package-lock.json'));
+  assert.equal(lock.version, to); assert.equal(lock.packages[''].version, to);
+  delete require.cache[path.join(dir, 'src/whats-new.cjs')];
+  const wn = require(path.join(dir, 'src/whats-new.cjs'));
+  assert.equal(wn.version, to); assert.equal(wn.items.length, 8); assert.match(wn.items[0], /^Maxwell .*Raise test coverage/);
+  assert.ok(read('tools/prepare-installer.cjs').includes("'" + to + "':"));
+  assert.ok(read('docs/CHANGELOG.md').includes('**New in ' + to + '**'));
+  assert.ok(read('PLAN.md').includes('current release ' + to));
+  assert.ok(read('PLAN.md').includes('**' + to + ' · Prepared by Maxwell Master** — 2027-01-02'));
+  assert.ok(read('README.md').includes('Maxwell ' + to + ' is'));
+  assert.ok(read('SETUP.md').includes('v' + to));
+  assert.ok(read('START-HERE.txt').includes('v' + to));
+  const notes = read('docs/release-notes/' + to + '.md');
+  assert.match(notes, /^## Maxwell /);
+  assert.match(notes, /- \*\*Raise test coverage of src\/gemini-page\.cjs\.\*\* Added 12 tests for page parsing\./);
+  assert.doesNotThrow(() => new Function(read('tools/prepare-installer.cjs').replace(/^'use strict';/, '').replace(/require\(/g, '(()=>({}))(')));
+  assert.throws(() => release.releaseFiles(dir, { from, to, items }), /not|already/);
+  assert.throws(() => release.releaseFiles(dir, { from: to, to: '9.9.9', items: [] }), /merged work/);
+});
+
+test('release: a preview needs passing tests; publishing needs approval of that commit and only fast-forwards main', async t => {
+  const { origin, repo } = repos(t);
+  await mgit.ensureNext(repo);
+  sh(repo, 'fetch', '-q', 'origin');
+  const commit = sh(repo, 'rev-parse', 'origin/next');
+  const checks = { windows: true, linux: true, 'mac-intel': true };
+  const base = { version: '1.1.1', commit, checks };
+  await assert.rejects(release.preview({ repo, release: { ...base, checks: { windows: true } }, number: 1, run: gitWithId }), /linux/);
+  assert.equal(await release.preview({ repo, release: base, number: 1, run: gitWithId }), 'master-v1.1.1-rc.1');
+  assert.ok(sh(origin, 'tag', '-l').includes('master-v1.1.1-rc.1'));
+  await assert.rejects(release.publish({ repo, release: base, run: gitWithId }), /approval/);
+  await assert.rejects(release.publish({ repo, release: { ...base, approval: { by: 'me', version: '1.1.2', commit } }, run: gitWithId }), /another version/);
+  // main moved on with work next does not have: publishing refuses instead of overwriting it.
+  fs.writeFileSync(path.join(repo, 'c.txt'), 'hotfix');
+  sh(repo, 'add', '-A'); sh(repo, 'commit', '-qm', 'hotfix on main'); sh(repo, 'push', '-q', 'origin', 'main');
+  await assert.rejects(release.publish({ repo, release: { ...base, approval: { by: 'me', version: '1.1.1', commit } }, run: gitWithId }), /Merge main into next/);
+  // A candidate that contains main publishes: main fast-forwards and v1.1.1 is tagged.
+  const wt = await mgit.worktree(repo, path.join(path.dirname(repo), 'wt'), 'candidate');
+  sh(wt.dir, 'merge', '-q', '--no-edit', 'origin/main');
+  const cand = sh(wt.dir, 'rev-parse', 'HEAD');
+  sh(wt.dir, 'push', '-q', 'origin', 'HEAD:refs/heads/next');
+  assert.equal(await release.publish({ repo, release: { ...base, commit: cand, approval: { by: 'me', version: '1.1.1', commit: cand } }, run: gitWithId }), 'v1.1.1');
+  assert.equal(sh(origin, 'rev-parse', 'main'), cand);
+  assert.equal(sh(origin, 'rev-list', '-n', '1', 'v1.1.1'), cand);
+});
+
+test('learning: success rates rank work and choose the worker; one failure is retried later, two stay parked; reverts count', () => {
+  let now = 10_000_000;
+  const b = new Backlog({ now: () => now });
+  const mk = (kind, ref) => b.add({ kind, ref, title: kind + ' ' + ref, state: 'ready' }).item;
+  const good = mk('coverage', 'a'), bad = mk('docs', 'b');
+  for (let i = 0; i < 4; i++) { learn.record(good, { assistant: 'codex', outcome: 'merged' }, now); learn.record(bad, { assistant: 'claude', outcome: 'parked', note: 'tests kept failing' }, now); }
+  learn.record(good, { assistant: 'claude', outcome: 'parked' }, now);
+  const st = learn.stats(b.items);
+  assert.equal(st.kinds.coverage.tries, 5);
+  assert.ok(learn.rate(st.kinds.coverage) > 0.6 && learn.rate(st.kinds.docs) < 0.2);
+  assert.ok(learn.adjust(st)(good) > learn.adjust(st)(bad));
+  assert.equal(b.ranked(learn.adjust(st))[0].key, good.key);
+  // claude: 0 of 1 on coverage, codex: 4 of 4 → codex once both have data, else the preferred one.
+  assert.equal(learn.pickWorker(st, 'docs', ['claude', 'codex'], 'claude'), 'claude');
+  for (let i = 0; i < 2; i++) learn.record(good, { assistant: 'claude', outcome: 'parked' }, now);
+  const st2 = learn.stats(b.items);
+  assert.equal(learn.pickWorker(st2, 'coverage', ['claude', 'codex'], 'claude'), 'codex');
+  assert.equal(learn.pickWorker(st2, 'coverage', ['claude'], 'codex'), 'claude');
+  assert.equal(learn.pickWorker(st2, 'coverage', [], 'codex'), '');
+  assert.match(learn.lessons(bad), /Earlier attempts[\s\S]*tests kept failing/);
+
+  b.move(bad.key, 'working'); b.move(bad.key, 'parked', 'failed');
+  assert.deepEqual(learn.revive(b, now + 1000), []);
+  now += learn.RETRY_AFTER;
+  assert.deepEqual(learn.revive(b, now), [bad.key]);
+  b.move(bad.key, 'working'); b.move(bad.key, 'parked', 'failed again');
+  now += learn.RETRY_AFTER * 2;
+  assert.deepEqual(learn.revive(b, now), []);
+  b.veto(good.key);
+  assert.equal(b.get(good.key).vetoed, true);
+
+  good.merge = 'abcdef1234567890abcdef1234567890abcdef12';
+  assert.deepEqual(learn.reverted(b, 'Revert "Master: x"\n\nThis reverts commit abcdef1234567.\n', now), [good.key]);
+  assert.equal(good.tried.at(-1).outcome, 'reverted');
+  assert.deepEqual(learn.reverted(b, 'This reverts commit abcdef1234567.', now), []);
+});
+
+test('settings are checked, and working hours may wrap past midnight', () => {
+  const s = checkSettings({ worker: 'codex', budget: { dailyUsd: 5000, perTaskUsd: -1, tasksPerDay: 3.6 }, schedule: { days: [1, 2, 9], from: 22, to: 6 }, ci: { systems: ['windows', 'linux', 'mac-intel', 'mac-arm', 'bsd'] } });
+  assert.equal(s.worker, 'codex');
+  assert.deepEqual(s.budget, { dailyUsd: 1000, perTaskUsd: 0, tasksPerDay: 4, failuresInARow: 3 });
+  assert.deepEqual(s.schedule, { days: [1, 2], from: 22, to: 6 });
+  assert.deepEqual(s.ci.systems, ['windows', 'linux', 'mac-intel', 'mac-arm']);
+  assert.throws(() => checkSettings({ worker: 'grok' }), /Claude Code or Codex/);
+  assert.throws(() => checkSettings({ ci: { systems: ['windows'] } }), /Tests must run on/);
+  assert.throws(() => checkSettings({ repo: 'relative/path' }), /repository folder/);
+  assert.throws(() => checkSettings({ schedule: { from: 9, to: 9 } }), /start and an end/);
+  const mon = h => new Date(2027, 0, 4, h); // a Monday
+  assert.equal(working({ days: [1], from: 22, to: 6 }, mon(23)), true);
+  assert.equal(working({ days: [1], from: 22, to: 6 }, mon(3)), true);
+  assert.equal(working({ days: [1], from: 22, to: 6 }, mon(12)), false);
+  assert.equal(working({ days: [2], from: 0, to: 24 }, mon(12)), false);
+  assert.equal(working(DEFAULTS.schedule, mon(12)), true);
+});
+
+// An engine whose git, assistants, tests and GitHub are stand-ins.
+function engine(t, over = {}) {
+  const dir = temp(t), calls = [];
+  const pushes = [];
+  const host = { push: (k, v) => pushes.push([k, v]), remote: { send: async text => { calls.push(['telegram', text]); } }, dialog: { directory: async () => dir } };
+  const small = { files: [{ path: 'src/palette.js', added: 4, removed: 0, status: 'M' }, { path: 'test/palette.test.cjs', added: 8, removed: 0, status: 'M' }] };
+  const git = {
+    gh: async args => { calls.push(['gh', args.slice(0, 2).join(' ')]); return args[0] === 'issue' ? '[]' : '[]'; },
+    inspect: async () => ({ slug: 'x/y' }), ensureNext: async () => false,
+    worktree: async (repo, root, name) => { calls.push(['worktree', name]); return { dir: path.join(dir, 'wt'), branch: 'master/' + mgit.slug(name), base: 'origin/next' }; },
+    changes: async () => small, commit: async () => 'c'.repeat(40), push: async (d, b) => calls.push(['push', b]),
+    ciRun: async (repo, branch, systems) => { calls.push(['ci', branch, systems.join(',')]); return { ok: true, checks: { windows: true, linux: true, 'mac-intel': true }, reruns: [{ why: 'UnknownVizError' }], url: 'u' }; },
+    diffText: async () => '+x', mergeNext: async () => { calls.push(['merge']); return 'm'.repeat(40); },
+    pullRequest: async () => 'https://github.com/x/y/pull/1', remove: async () => {}
+  };
+  const deps = {
+    git, discover: async () => ({ claude: { available: true }, codex: { available: true } }), localTests: async () => ({ ok: true, detail: 'ok' }),
+    agents: { work: async (id, o) => { calls.push(['work', id]); return { ok: true, summary: 'Did it', cost: 0.5 }; }, review: async id => { calls.push(['review', id]); return { approved: true, cost: 0.1 }; } },
+    release: {
+      candidate: async o => { calls.push(['candidate', o.items.length, o.systems.join(',')]); return { version: '1.1.1', commit: 'a'.repeat(40), checks: { windows: true, linux: true, 'mac-intel': true }, ok: true, items: o.items.map(i => i.key), reruns: [] }; },
+      preview: async o => { calls.push(['preview', o.number]); return 'master-v1.1.1-rc.' + o.number; },
+      publish: async o => { calls.push(['publish', o.release.approval.commit]); return 'v1.1.1'; }
+    },
+    checkUpdate: async () => null,
+    now: () => new Date(2027, 0, 4, 12).getTime(),
+    ...over
+  };
+  const e = new MasterEngine({ host, dir, deps });
+  // Stop after the first rest, so one loop runs.
+  e.deps.wait = async () => { e.stopAsked = true; };
+  return { e, dir, calls, pushes, deps };
+}
+
+test('engine: one loop finds work, works, tests here and on GitHub, reviews with the other assistant, merges, and prepares a release that waits for approval', async t => {
+  const { e, calls, dir } = engine(t);
+  await assert.rejects(e.start(), /repository folder/);
+  e.settings = checkSettings({ repo: dir, release: { after: 1 } }, e.settings);
+  e.backlog.add({ kind: 'bug', ref: 'b', title: 'Fix the palette', state: 'ready', impact: 4 });
+  await e.start();
+  await e.loop;
+  const kinds = calls.map(c => c[0]);
+  for (const k of ['work', 'ci', 'review', 'merge', 'candidate', 'preview']) assert.ok(kinds.includes(k), k + ' ran');
+  assert.deepEqual(calls.find(c => c[0] === 'work'), ['work', 'claude']);
+  assert.deepEqual(calls.find(c => c[0] === 'review'), ['review', 'codex']);
+  assert.deepEqual(calls.find(c => c[0] === 'ci'), ['ci', 'master/fix-the-palette', 'windows,linux,mac-intel']);
+  assert.match(calls.find(c => c[0] === 'candidate')[2], /mac-arm/);
+  assert.ok(!kinds.includes('publish'), 'nothing stable without approval');
+  const v = e.view();
+  assert.equal(v.release.status, 'awaiting approval');
+  assert.equal(v.release.preview, 'master-v1.1.1-rc.1');
+  assert.equal(v.spent.today, 0.6);
+  assert.equal(v.counts.merged, 1);
+  assert.ok(v.log.some(l => l.kind === 'rerun'), 'GitHub re-runs are recorded');
+  assert.ok(calls.some(c => c[0] === 'telegram' && /ready for your approval/.test(c[1])));
+  assert.equal(e.summary().release.status, 'awaiting approval');
+
+  await assert.rejects(e.command('masterApprove', { version: '1.1.1', commit: 'b'.repeat(40) }), /changed/);
+  const after = await e.command('masterApprove', { version: '1.1.1', commit: 'a'.repeat(40) });
+  assert.deepEqual(calls.find(c => c[0] === 'publish'), ['publish', 'a'.repeat(40)]);
+  assert.equal(after.release.status, 'published');
+  assert.equal(after.counts.released, 1);
+  await assert.rejects(e.command('masterApprove', { version: '1.1.1', commit: 'a'.repeat(40) }), /No release is waiting/);
+
+  // Everything was saved: a new engine on the same profile sees it.
+  const again = new MasterEngine({ host: {}, dir, deps: { ...e.deps } });
+  assert.equal(again.state.release.status, 'published');
+  assert.equal(again.state.status, 'paused');
+  assert.equal(again.backlog.items.length, 1);
+  assert.ok(fs.readFileSync(path.join(dir, 'master', 'log.jsonl'), 'utf8').includes('"kind":"published"'));
+});
+
+test('engine: a protected change becomes a pull request, budgets pause the loop with an alert, and items follow the maintainer', async t => {
+  const { e, calls, dir, pushes, deps } = engine(t);
+  deps.git.changes = async () => ({ files: [{ path: 'src/updater.cjs', added: 2, removed: 1, status: 'M' }] });
+  e.settings = checkSettings({ repo: dir, ci: { beforeMerge: false, systems: ['windows', 'linux', 'mac-intel'] } }, e.settings);
+  const it = e.backlog.add({ kind: 'bug', ref: 'u', title: 'Fix update text', state: 'ready' }).item;
+  await e.start(); await e.loop;
+  assert.ok(!calls.some(c => c[0] === 'merge'));
+  assert.ok(!calls.some(c => c[0] === 'ci'), 'GitHub tests off before merge');
+  assert.equal(e.backlog.get(it.key).state, 'waiting');
+  assert.equal(e.backlog.get(it.key).pr, 'https://github.com/x/y/pull/1');
+  assert.ok(pushes.some(([k, v]) => k === 'masterAlert' && /needs you/.test(v.title)));
+  assert.equal((await e.command('masterItem', { key: it.key, action: 'merged' })).counts.merged, 1);
+
+  const { e: e2, dir: d2, calls: c2 } = engine(t);
+  e2.settings = checkSettings({ repo: d2, budget: { dailyUsd: 1 } }, e2.settings);
+  e2.state.spent = { day: '2027-01-04', today: 1, tasksToday: 0, failuresInARow: 0 };
+  e2.backlog.add({ kind: 'bug', ref: 'x', title: 'X', state: 'ready' });
+  await e2.start(); await e2.loop;
+  assert.equal(e2.state.status, 'paused');
+  assert.match(e2.state.reason, /Today’s budget/);
+  assert.ok(c2.some(c => c[0] === 'telegram' && /paused/.test(c[1])));
+  assert.ok(!c2.some(c => c[0] === 'work'));
+
+  const issue = e2.backlog.add({ kind: 'issue', ref: 'issue#5', title: 'Issue #5', untrusted: true }).item;
+  await assert.rejects(e2.command('masterItem', { key: issue.key, action: 'fly' }), /Unknown action/);
+  await e2.command('masterItem', { key: issue.key, action: 'ready' });
+  assert.equal(e2.backlog.get(issue.key).state, 'ready');
+  assert.match(e2.backlog.get(issue.key).approved, /maintainer/);
+  await e2.command('masterItem', { key: issue.key, action: 'veto' });
+  assert.equal(e2.backlog.get(issue.key).vetoed, true);
+  e2.loop = Promise.resolve();
+  await assert.rejects(e2.command('masterSettings', { worker: 'codex' }), /Pause Master/);
+  e2.loop = null;
+  assert.equal((await e2.command('masterSettings', { worker: 'codex' })).settings.worker, 'codex');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(d2, 'master', 'settings.json'), 'utf8')).worker, 'codex');
+  await assert.rejects(e2.command('masterFly'), /Unknown Master request/);
+});
+
+test('engine: outside working hours nothing runs, Stop ends the loop at once, and the digest sums up the day', async t => {
+  const { e, dir, calls } = engine(t, { now: () => new Date(2027, 0, 4, 3).getTime() });
+  e.settings = checkSettings({ repo: dir, schedule: { from: 9, to: 17 } }, e.settings);
+  e.backlog.add({ kind: 'bug', ref: 'n', title: 'Night work', state: 'ready' });
+  await e.start(); await e.loop;
+  assert.ok(!calls.some(c => c[0] === 'work'));
+  assert.ok(e.recent.length);
+  const v = e.stop();
+  assert.equal(v.status, 'off');
+  const text = e.digest();
+  assert.match(text, /last 24 hours[\s\S]*Spent today: \$0\.00 of \$20/);
+});
+
+test('preview updates: the newest master-v pre-release newer than this build, never a stable release', () => {
+  const rel = (tag, prerelease = true) => ({ tag_name: tag, prerelease, draft: false, html_url: 'https://github.com/x/y/releases/tag/' + tag });
+  const list = [rel('v1.2.0', false), rel('master-v1.2.0-rc.2'), rel('master-v1.2.0-rc.10'), rel('master-v1.1.9-rc.1'), rel('master-v1.3.0-rc.1', false), { tag_name: 'master-v9.0.0-rc.1', prerelease: true, draft: true }];
+  assert.deepEqual(update.pick(list, '1.2.0-rc.2'), { tag: 'master-v1.2.0-rc.10', label: '1.2.0-rc.10', url: 'https://github.com/x/y/releases/tag/master-v1.2.0-rc.10' });
+  assert.equal(update.pick(list, '1.2.0-rc.10'), null);
+  assert.equal(update.pick(list, '1.1.0').tag, 'master-v1.2.0-rc.10');
+  assert.equal(update.pick([{ ...rel('master-v2.0.0-rc.1'), html_url: 'https://evil.example/x' }], '1.0.0').url, '');
+  assert.equal(update.pick(null, '1.0.0'), null);
+});

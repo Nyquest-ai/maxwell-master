@@ -35,7 +35,10 @@ test('the README carries the privacy statement and code signing status, and the 
   assert.match(readme, /^### Privacy statement$/m);
   assert.match(readme, /^## Code signing$/m);
   assert.match(read('SECURITY.md'), /Report a vulnerability/);
-  assert.match(read('build.cjs'), /path\.join\(root, 'LICENSE'\), path\.join\(root, 'NOTICE'\)/);
+  // Both editions: the standard build packs from the repository, Maxwell Master (--master) from a checked copy of the same files.
+  assert.match(read('build.cjs'), /path\.join\(base, 'LICENSE'\), path\.join\(base, 'NOTICE'\)/);
+  assert.match(read('build.cjs'), /const base = master \? masterSource\(stage\) : root;/);
+  assert.match(read('build.cjs'), /for \(const name of \['LICENSE', 'NOTICE', 'src', 'vendor'\]\)/);
 });
 
 test('the smoke runner lists existing tests and parses --filter and --source', () => {

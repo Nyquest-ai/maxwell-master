@@ -15,7 +15,7 @@ const chatPanel=(()=>{
   let saved={};
   try{saved=JSON.parse(localStorage.getItem(key))||{};}catch{}
   const SORTS=[['recent','clock','Recent'],['name','chat','Name'],['source','import','Source'],['project','folder','Project'],['tags','tag','Tags']];
-  let tab=saved.tab==='assistants'?'assistants':'chats';
+  let tab=['assistants','master'].includes(saved.tab)?saved.tab:'chats';
   let sort=SORTS.some(s=>s[0]===saved.sort)?saved.sort:'recent';
   const folded=new Set(Array.isArray(saved.folded)?saved.folded.filter(x=>typeof x==='string').slice(0,100):[]);
   let filter='', picking=false, openArchived=saved.openArchived===true;
@@ -76,7 +76,9 @@ const chatPanel=(()=>{
   function head(){
     return '<div class="panelTabs" role="tablist">'+
       btn('panelTab','chat','Chats <small>'+state.list.filter(t=>!t.archived&&!t.temporary).length+'</small>',tab==='chats'?'selected':'','Chats','chats').replace('<button','<button role="tab" aria-selected="'+(tab==='chats')+'"')+
-      btn('panelTab','hand','Assistants',tab==='assistants'?'selected':'','Assistants and shared context','assistants').replace('<button','<button role="tab" aria-selected="'+(tab==='assistants')+'"')+'</div>';
+      btn('panelTab','hand','Assistants',tab==='assistants'?'selected':'','Assistants and shared context','assistants').replace('<button','<button role="tab" aria-selected="'+(tab==='assistants')+'"')+
+      // Maxwell Master (docs/MASTER.md): a third tab with the improvement loop.
+      (masterUI.active()?btn('panelTab','spark','Master',tab==='master'?'selected':'','Maxwell Master','master').replace('<button','<button role="tab" aria-selected="'+(tab==='master')+'"'):'')+'</div>';
   }
   function chats(){
     const list=groups(state.list.filter(t=>!t.archived&&!t.temporary)).map(g=>[...g,sort+':'+g[0]]);
@@ -121,7 +123,8 @@ const chatPanel=(()=>{
     const panel=document.getElementById('inspector');
     const scroll=document.getElementById('panelChats')?.scrollTop||0;
     const typing=document.activeElement?.id==='chatFilter'?[document.activeElement.selectionStart,document.activeElement.selectionEnd]:null;
-    panel.innerHTML=head()+(tab==='chats'?chats():assistants());
+    if(tab==='master'&&!masterUI.active())tab='assistants';
+    panel.innerHTML=head()+(tab==='chats'?chats():tab==='master'?masterUI.side():assistants());
     panel.classList.toggle('chatsTab',tab==='chats');
     if(tab!=='chats')return;
     applyFilter();
@@ -172,7 +175,7 @@ const chatPanel=(()=>{
       return false;
     }
     if(op==='panelDeleteNow'){if(!picked.size)throw Error('Select the chats to delete first.');await removeNow();return false;}
-    if(op==='panelTab'&&['chats','assistants'].includes(arg))tab=arg;
+    if(op==='panelTab'&&['chats','assistants','master'].includes(arg))tab=arg;
     else if(op==='panelSort'&&SORTS.some(s=>s[0]===arg))sort=arg;
     else if(op==='panelFold'&&arg===ARCHIVED)openArchived=!openArchived;
     else if(op==='panelFold'){if(folded.has(arg))folded.delete(arg);else folded.add(arg);}

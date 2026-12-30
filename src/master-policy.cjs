@@ -96,9 +96,21 @@ function untrusted(text, source) {
     body + '\n</untrusted>';
 }
 
-// Branches Master may push. Never main, next is only for merges, and only master/<slug>.
-function pushable(branch) {
-  return /^master\/[a-z0-9][a-z0-9-]{0,62}$/.test(String(branch || ''));
+// Branches Master may push: its task branches master/<slug>; next only when merging work
+// into it; main only for a stable release that passed releaseGate (M3).
+function pushable(branch, purpose = '') {
+  const b = String(branch || '');
+  if (/^master\/[a-z0-9][a-z0-9-]{0,62}$/.test(b)) return true;
+  if (b === 'next') return purpose === 'integrate' || purpose === 'release';
+  if (b === 'main') return purpose === 'stable';
+  return false;
+}
+// Tags Master may push: master-v<x.y.z>-rc.<n> for previews, v<x.y.z> only for stable.
+function taggable(tag, channel) {
+  const t = String(tag || '');
+  if (channel === 'master') return /^master-v\d+\.\d+\.\d+-rc\.\d{1,3}$/.test(t);
+  if (channel === 'stable') return /^v\d+\.\d+\.\d+$/.test(t);
+  return false;
 }
 
-module.exports = { PROTECTED, LIMITS, REQUIRED, DEFAULT_BUDGET, protectedFile, classify, releaseGate, budgetCheck, untrusted, pushable };
+module.exports = { PROTECTED, LIMITS, REQUIRED, DEFAULT_BUDGET, protectedFile, classify, releaseGate, budgetCheck, untrusted, pushable, taggable };

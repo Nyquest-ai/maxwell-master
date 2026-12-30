@@ -659,3 +659,22 @@ kbd{display:inline-block;padding:1px 6px;border:1px solid var(--edge);border-bot
 .instructionBeside .paper{flex:1;max-height:60vh;min-height:34vh;font-family:var(--mono,Consolas,monospace);font-size:13px}
 .abBar .abComment,.abBar .abTake{padding:5px 10px;font-size:12px}
 .abPick{display:block;max-width:100%;max-height:40vh;margin:0 auto 10px;border:1px solid var(--edge);border-radius:8px}
+
+/* Maxwell Master (docs/MASTER.md): the side panel tab and the window. */
+.master .masterNotice{font-size:12px;margin:0 0 10px}
+.master .masterStatus{margin:6px 0}
+.master .row,.masterItem .row{display:flex;gap:6px;flex-wrap:wrap}
+.status.running{color:var(--accent)}
+.status.paused,.status.stopping{color:var(--warn,#b7791f)}
+.masterBody h4{margin:14px 0 6px}
+.masterItem{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)}
+.masterItem .grow{flex:1;min-width:0}
+.masterItem pre{max-height:180px;overflow:auto;white-space:pre-wrap}
+.masterLog{font-size:12px;max-height:52vh;overflow:auto}
+.masterLog div{padding:3px 0;border-bottom:1px solid var(--line)}
+.masterTable{border-collapse:collapse;font-size:13px}
+.masterTable th,.masterTable td{text-align:left;padding:4px 12px 4px 0}
+.masterSettings input[type=number]{width:90px}
+.warnText{color:var(--warn,#b7791f)}
+.masterCard{border:1px solid var(--line);border-radius:10px;padding:10px 12px;line-height:1.6}
+.masterApprove{margin-top:8px}

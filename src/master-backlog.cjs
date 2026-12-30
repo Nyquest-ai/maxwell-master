@@ -89,13 +89,20 @@ class Backlog {
   }
   pin(key, on = true) { const item = this.get(key); check(item, 'No such backlog item.'); item.pinned = !!on; return item; }
   approve(key, by) { const item = this.get(key); check(item, 'No such backlog item.'); item.approved = clean(by, 100) || 'maintainer'; return item; }
-  // Ready items, best first.
-  ranked() {
+  // A maintainer's no: parked for good, never revived (M5 revives parked items otherwise).
+  veto(key, note = 'Vetoed') {
+    const item = this.get(key); check(item, 'No such backlog item.');
+    if (item.state !== 'parked') this.move(key, 'parked', note);
+    item.vetoed = true;
+    return item;
+  }
+  // Ready items, best first. adjust(item) scales a score with what Master learned (M5).
+  ranked(adjust = () => 1) {
     const now = this.now();
-    return this.items.filter(i => i.state === 'ready').map(i => ({ ...i, score: score(i, now) }))
+    return this.items.filter(i => i.state === 'ready').map(i => ({ ...i, score: Math.round(score(i, now) * adjust(i) * 1000) / 1000 }))
       .sort((a, b) => b.score - a.score || a.created - b.created);
   }
-  next() { return this.ranked()[0] || null; }
+  next(adjust) { return this.ranked(adjust)[0] || null; }
   counts() { return Object.fromEntries(STATES.map(s => [s, this.items.filter(i => i.state === s).length])); }
 }
 

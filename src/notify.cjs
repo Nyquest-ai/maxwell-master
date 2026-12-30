@@ -39,6 +39,16 @@ function createNotifier({ win, host, Notification, send }) {
       }
       return;
     }
+    // Maxwell Master (docs/MASTER.md): a change or release that needs you, or a pause. Titles only.
+    if (name === 'masterAlert' && enabled() && !win.isDestroyed() && typeof value?.title === 'string') {
+      if (!shown.has('master:' + value.key)) {
+        shown.add('master:' + value.key);
+        const note = new Notification({ title: 'Maxwell Master', body: value.title.slice(0, 120), silent: false });
+        note.on('click', () => { if (win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); });
+        note.show();
+      }
+      return;
+    }
     if (!enabled() || !value || typeof value.uuid !== 'string' || win.isDestroyed()) return;
     if (watching(value.uuid)) return;
     const found = title(value.uuid);

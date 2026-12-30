@@ -1490,7 +1490,7 @@ async function act(op,arg='') {
   const waits=['optionToggle','folder','setFolder','clearFolder','chatFolderAdd','chatFolderRemove','edits','saveAccess','saveAgentOptions','runCodexReview','sendClaudeCloud','choose','remove','delete','compactChat','compactClear',
     'diffRevert','diffCommit','manual','readerBuild','retryContext','chatOnly','checkFix','pickModel','pickEffort'];
   const appWide=['palette','paletteGo','prefs','savePrefs','themes','saveTheme','sampleTheme','updates','updateCheck','updateSave','updateDownload','updateFolder','updateInstall','updateNow','updatePill','whatsNew',
-    'dismissUpdated','telegram','telegramFind','telegramPick','telegramTest','telegramSave','inbox','inboxRead','board','boardOpen','boardAllow','boardDecline','boardStop','boardBranch','boardSteer','boardSteerSend','ownFiles','ownFileKind','ownFileOpen','ownFileAdd','ownFileCreate','ownFileSave','ownFileDelete','ownFileEditor','ownFileShow','ownFileFolder','instructions','instructionTab','instructionCopy','instructionDraft','instructionSave','usage','spending','spendSave',
+    'dismissUpdated','telegram','telegramFind','telegramPick','telegramTest','telegramSave','inbox','inboxRead','board','boardOpen','boardAllow','boardDecline','boardStop','boardBranch','boardSteer','boardSteerSend','masterOpen','masterTab','masterStart','masterPause','masterStop','masterRepo','masterIntake','masterItem','masterRelease','masterApprove','masterDigest','masterUpdate','masterSave','ownFiles','ownFileKind','ownFileOpen','ownFileAdd','ownFileCreate','ownFileSave','ownFileDelete','ownFileEditor','ownFileShow','ownFileFolder','instructions','instructionTab','instructionCopy','instructionDraft','instructionSave','usage','spending','spendSave',
     'diagnostics','copyDiagnostics','clearDiagnostics','oldProfileRemove','oldProfileRemoveNow','liveChecks','liveCheck','liveChecksCopy','liveCheckRun','liveChecksAll','gather','gatherScan','gatherGo','gatherImports','gatherShortcuts','gatherShortcutsNow','gatherRestore','gatherCleanAll','gatherCleanNone','gatherClean','gatherCleanBack','gatherCleanupNow','panelTab','panelSort','panelFold','panelPick','panelPickOne','panelPickGroup','panelPickAll','panelPickNone','panelDelete','panelDeleteNow','panelArchive','showChats','maxwellFolder','maxwellShared','sharedReview','sharedUse','sharedOff','guide','schedules','scheduleNew','scheduleEdit','scheduleSave','scheduleOpen','scheduleDelete',
     'scheduleDeleteConfirm','copyReply','search','match','chatList','menu','export','connect','previewOpen','previewReload','previewShot','voice','voiceModelRemove','ocrLanguagesRemove','memory','rememberReply','saveMemory','knowledge','prompts','promptNew','promptEdit','promptSave','promptDelete','promptFrom','promptUse','archiveChat','unarchiveChat','find','zoomIn','zoomOut','zoomReset','keepChat','shortcuts','abShow','abGo','abBack','abReload','abPause','abAllow','abClose','abTake','abComment','abCommentCancel','abCommentSend','bookmarkTurn','tags','tagAdd','tagsSave','exportHtml','exportPdf'];
   if(sending||preparing)throw Error('Wait a moment while the message is sent.');
@@ -1641,6 +1641,7 @@ async function act(op,arg='') {
     case 'inbox': return inboxUI.open();
     case 'board': return boardUI.open();
     case 'instructions':case 'instructionTab':case 'instructionCopy':case 'instructionDraft':case 'instructionSave': return instructionsUI.act(op,arg);
+    case 'masterOpen':case 'masterTab':case 'masterStart':case 'masterPause':case 'masterStop':case 'masterRepo':case 'masterIntake':case 'masterItem':case 'masterRelease':case 'masterApprove':case 'masterDigest':case 'masterUpdate':case 'masterSave': return masterUI.act(op,arg);
     case 'ownFiles':case 'ownFileKind':case 'ownFileOpen':case 'ownFileAdd':case 'ownFileCreate':case 'ownFileSave':case 'ownFileDelete':case 'ownFileEditor':case 'ownFileShow':case 'ownFileFolder': return ownFilesUI.act(op,arg);
     case 'boardOpen':case 'boardAllow':case 'boardDecline':case 'boardStop':case 'boardBranch':case 'boardSteer':case 'boardSteerSend': return boardUI.act(op,arg);
     case 'palette': return paletteUI.open();
@@ -2251,6 +2252,9 @@ window.relay.onEvent((key,value)=>{
   if(key==='update'&&state){state.update=value;notices();topbar();return;}
   if(key==='agentBrowser'){agentBrowserUI.update(value);return;}
   if(key==='schedules'){scheduleUI.update(value);return;}
+  // Maxwell Master's engine: status, work and releases as they change.
+  if(key==='master'){masterUI.update(value);return;}
+  if(key==='masterAlert'){say(String(value?.title||'Maxwell Master'));return;}
   if(key==='gatherProgress'){gatherUI.onProgress(value);return;}
   // MCP Apps (0.97): a tool result with its own page, and text a page put in the message box.
   if(key==='appPage'){if(state&&value?.uuid===state.chat.uuid)say(String(value.tool)+' from '+String(value.server)+' has a page. Open it from Plugins & MCP.');return;}

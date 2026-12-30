@@ -86,6 +86,8 @@ class Host {
   constructor({ dir, vault, cli, api, readMeters, dialog, push, mediaDir, mediaGenerate, projectRoot, colabExe, edition }) {
     this.colabExe=colabExe;
     this.edition=edition||require('./edition.cjs').EDITIONS.standard;
+    // Maxwell Master (docs/MASTER.md): the improvement loop, only in the Master edition.
+    if(this.edition.master)this.master=new (require('./master-engine.cjs').MasterEngine)({host:this,dir});
     this.projectRoot=projectRoot||path.join(dir,'Maxwell');
     Object.assign(this, { dir, vault, cli, api, readMeters, dialog, push, mediaDir, mediaGenerate });
     // ACP agents (0.97): every run of a slot, from a chat, swarm, schedule or summary, carries its saved program.
@@ -171,6 +173,7 @@ class Host {
     this.scheduler?.stopAll();
     clearInterval(this.digestTimer);
     this.remote?.stopAll();
+    this.master?.shutdown();
   }
   // A short profile transaction can roll back its snapshot, e.g. if an
   // attachment fails validation. Finish background replies only after it
@@ -435,7 +438,7 @@ class Host {
       ...(refreshable && {files:rawChat.files.map(({sourcePath,...f})=>({...f,refreshable:!!sourcePath}))})} : rawChat;
     // The Create downloads folder's name (0.74): Maxwell, or an existing Gambit folder kept from before.
     const mediaFolder = this.mediaDir ? path.basename(this.mediaDir) : 'Maxwell';
-    return { ...workspace.view(this),version,prefs, prompts:this.db.prompts||[], bookmarks:require('./marks.cjs').bookmarks(this.db.threads), configs, mediaFolder, maxwellRoot: workspace.root(this), shared: this.sharedView(), list, connections, chat, previews:this.previewList?.(rawChat.uuid)||[], memory:workspace.memory(this.db,rawChat).text.length, knowledge:!!require('./knowledge.cjs').folderFor(this.db,rawChat), ownFiles:this.ownFilesView(rawChat), ...access, edits: access.accessLevel!=='read',
+    return { ...workspace.view(this),version,prefs, prompts:this.db.prompts||[], bookmarks:require('./marks.cjs').bookmarks(this.db.threads), configs, mediaFolder, maxwellRoot: workspace.root(this), shared: this.sharedView(), list, connections, chat, previews:this.previewList?.(rawChat.uuid)||[], memory:workspace.memory(this.db,rawChat).text.length, knowledge:!!require('./knowledge.cjs').folderFor(this.db,rawChat), ownFiles:this.ownFilesView(rawChat), edition:this.edition.id, master:this.master?.summary()||null, ...access, edits: access.accessLevel!=='read',
       stream:job?.stream||'',status:job?.status||'',steerable:this.steerable(active),review:this.extensions.reviewFor?.(active)||null,exclusive:!!this.exclusive,
       colab:colabUsage.status(this), update:this.update?.found?.newer?{version:this.update.found.version}:null, updateFailed:this.updateFailed||null,
       updated:this.updated?{...this.updated,items:whatsNew.version===this.updated.version?whatsNew.items:[]}:null,
@@ -1242,7 +1245,7 @@ class Host {
     // keep working. Settings also work during a swarm, plan or media job.
     const waits=['switch','selection','delete','folder','attachChat','chatFolderAdd','chatFolderRemove','edits','agentOptions','compactChat','compactClear','checkpointRevert','checkpointCommit','readerSnapshot','checkChat',
       'projectUse','projectRoot','projectDetach','projectCreate','manual'];
-    const appWide=['prefs','theme','telegramSettings','spendSettings','scheduleSave','scheduleDelete','inbox','inboxRead','sharedApprove','linkTarget','draft','queue','queueClear','interrupt','steer','board','boardDecide','projectMemory','projectMemorySave','knowledge','instructionFiles','instructionSave','assistantFiles','assistantFileRead','assistantFileSave','assistantFileCreate','assistantFileDelete','swarmPrefs','promptSave','promptDelete','archive','keepChat','bookmark','tags','tabs'];
+    const appWide=['prefs','theme','telegramSettings','spendSettings','scheduleSave','scheduleDelete','inbox','inboxRead','sharedApprove','linkTarget','draft','queue','queueClear','interrupt','steer','board','boardDecide','projectMemory','projectMemorySave','knowledge','instructionFiles','instructionSave','assistantFiles','assistantFileRead','assistantFileSave','assistantFileCreate','assistantFileDelete','masterView','masterStart','masterPause','masterStop','masterSettings','masterRepo','masterIntake','masterItem','masterRelease','masterApprove','masterDigest','masterUpdate','swarmPrefs','promptSave','promptDelete','archive','keepChat','bookmark','tags','tabs'];
     check(!this.lock && (!this.exclusive||appWide.includes(op)), 'Finish or stop the current request first. Settings and themes still work.');
     check(!(waits.includes(op)&&this.jobs.has(chat.uuid)), 'Finish or stop this reply first. Everything else works while it runs.');
     check(!(waits.includes(op)&&this.swarming?.chat===chat.uuid), 'This chat is running a swarm. Open another chat to keep working, or stop the swarm.');
@@ -1268,6 +1271,8 @@ class Host {
       if (op !== 'assistantFileRead') this.ownFilesCache = null;
       return result;
     }
+    // Maxwell Master's ops; the standard app has no engine and refuses them.
+    if (op.startsWith('master') && /^master[A-Z]/.test(op)) { check(this.master, 'This is not Maxwell Master.'); return this.master.command(op, data || {}); }
     if (op === 'swarmPrefs') { const saved = swarm.savePrefs(this, data); this.save(); return saved; }
     if (op === 'projectMemorySave') { check(data?.uuid === chat.uuid, 'Chat changed.'); workspace.saveMemory(this.db, chat, data.text); this.save(); return this.view(); }
     if(['config','login'].includes(op))check(![...this.jobs.values()].some(j=>j.id===id)&&!this.swarming?.ids.includes(id),

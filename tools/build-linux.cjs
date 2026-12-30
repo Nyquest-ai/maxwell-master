@@ -17,11 +17,11 @@ const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { archive, fuses, directory } = require('../build.cjs');
+const { archive, fuses, directory, MASTER, NAME: TITLE } = require('../build.cjs');
 
 const root = path.resolve(__dirname, '..');
 const dist = path.join(root, 'dist');
-const out = path.join(dist, 'Maxwell');
+const out = path.join(dist, TITLE);
 const manifest = require('../package.json');
 const runtime = require('electron');
 const NAME = 'maxwell';
@@ -110,13 +110,16 @@ StartupWMClass=Maxwell
 function packages() {
   const release = path.join(dist, 'release');
   fs.mkdirSync(release, { recursive: true });
-  const [debName, tarName] = require('./release-names.cjs').linuxNames(manifest.version);
+  const names = require('./release-names.cjs');
+  const [debName, tarName] = MASTER ? ['', names.masterName(names.masterLabel(), 'linux-x64', '.tar.gz')] : names.linuxNames(manifest.version);
   const base = tarName.replace(/\.tar\.gz$/, '');
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'maxwell-pkg-'));
   try {
     // tar.gz: one folder named for the release.
     fs.cpSync(out, path.join(staging, base), { recursive: true });
     run('tar', ['-czf', path.join(release, base + '.tar.gz'), '-C', staging, base]);
+    // Maxwell Master comes as the .tar.gz only (a preview, never installed system-wide).
+    if (MASTER) return;
     // deb
     const deb = path.join(staging, 'deb');
     fs.cpSync(out, path.join(deb, 'opt', 'Maxwell'), { recursive: true });

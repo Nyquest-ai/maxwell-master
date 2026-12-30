@@ -79,27 +79,92 @@ effect (git, GitHub, assistants, spending) goes through one place that the polic
   after the current step; **Stop** ends the assistant run at once.
 - **Everything is logged** to the profile: each step, command, cost and decision.
 
+## Using it
+
+1. **Get Maxwell Master.** Download the newest `Maxwell Master …-rc.N` pre-release from
+   GitHub (Windows `.zip`, Linux `.tar.gz`, macOS `.dmg`), or run it from a clone:
+   `MAXWELL_EDITION=master npm start`. It has its own profile, so your everyday Maxwell is
+   untouched.
+2. **Get ready.** You need a clone of Maxwell with `npm ci` done, GitHub CLI (`gh`) signed in
+   with push access to that repository, and Claude Code and Codex signed in (Connections).
+   One of them works and the other reviews.
+3. **Open the Master tab** in the side panel, choose the repository, and look at
+   **Settings**: worker and reviewer, budgets, working hours, the systems GitHub tests on,
+   how many merged changes make a release candidate, and the daily digest hour.
+4. **Find work** (Work tab) and choose which proposals Master may do. GitHub issues you
+   label `master:ok` are approved for it.
+5. **Start.** Master works through the ready items, one at a time, until a budget or your
+   **Pause** or **Stop**. Everything it does is in **Activity**; **Learned** shows how often
+   each kind of work and each assistant succeeds.
+6. **When it asks for you** (a notification, Telegram if connected, and *Needs you*):
+   review its pull requests on GitHub, and approve or skip release candidates on the
+   **Overview**. Approving needs a second click and publishes exactly the version and commit
+   that passed its tests.
+
+From a terminal, `node tools/master.cjs --issues` runs the intake and shows what Master
+would do next, without running anything.
+
+## Where each part lives
+
+| Part | File |
+| --- | --- |
+| Edition (name, profile, app ID) | `src/edition.cjs` |
+| Rules: protected files, risk, release gate, budgets, branches and tags | `src/master-policy.cjs` |
+| Backlog, intake, one cycle | `src/master-backlog.cjs`, `src/master-intake.cjs`, `src/master-cycle.cjs` |
+| Worktrees, commits, pushes, pull requests, GitHub test runs and re-runs | `src/master-git.cjs` |
+| Worker and reviewer runs (Claude Code, Codex) | `src/master-agents.cjs` |
+| Release candidates, previews, stable publishing | `src/master-release.cjs` |
+| Learning from results | `src/master-learn.cjs` |
+| The loop, schedule, digest, alerts and window ops | `src/master-engine.cjs` |
+| Preview updates | `src/master-update.cjs` |
+| Master tab and window | `src/master-ui.js` |
+| Master builds (`--master`) and the preview workflow | `build.cjs`, `tools/build-linux.cjs`, `tools/build-mac.cjs`, `.github/workflows/master.yml` |
+| Tests | `test/master.test.cjs`, `test/master-engine.test.cjs`, `test/master-smoke.cjs` |
+
+## How the assistants are limited
+
+Master runs Claude Code and Codex headless and lets each one's own permission system do
+the limiting; it never bypasses it.
+
+- **Worker, Claude Code:** `--restricted` (ignores user and project settings files),
+  `--strict-mcp-config`, tools `Read, Glob, Grep, Edit, Write, Bash` with
+  `--permission-mode acceptEdits` (edits in the worktree only), and Bash allowed only for
+  `npm run check`, `npm test`, `node --test`, `git status`, `git diff` and `git log`.
+  Any other command is refused, since nobody is there to approve it.
+- **Worker, Codex:** `--sandbox workspace-write` in the worktree, approvals never asked
+  (so refused), `--ignore-user-config`.
+- **Reviewers:** read-only tools (`Read, Glob, Grep`, or Codex's `read-only` sandbox).
+- The assistant never pushes, tags or publishes; Master does, through the policy.
+
 ## Milestones
 
-- **M0 · Foundation** (started 2026-12-30): this plan; the edition switch (name, profile,
-  app ID, no stable updates); `master-policy` (protected paths, risk, release gate,
-  budgets, untrusted text); `master-backlog` (items, states, scoring, saved in the
-  profile); `master-intake` (verify report, `PLAN.md`, GitHub issues with the
-  `master:ok` rule); `master-cycle` (the loop as a state machine with every side effect
-  injected, dry run by default); `tools/master.cjs` to run intake and a dry cycle from a
-  terminal. Unit tests for each.
-- **M1 · Master in the app**: a Master side panel (status, backlog, waiting-for-you,
-  spend, Start, Pause, Stop) with the not-for-daily-use banner; settings for repository
-  folder, assistants, budgets and schedule; the Master build (`Maxwell-Master-Setup-…`,
-  `.dmg`, `.deb`) and its `master-v…` pre-release channel.
-- **M2 · Worker and reviewer**: worktree per item, headless Claude Code and Codex runs
-  with limits, verify in the worktree, cross-review, pushing `master/*` branches and
-  opening pull requests.
-- **M3 · Release train**: `next`, release candidates with generated notes and docs,
-  CI on all systems through the release workflow's dry run, preview releases, and the
-  stable approval (in the app and on Telegram).
-- **M4 · Continuous mode**: schedules and quiet hours, the digest, retry with findings,
-  flaky-test detection (such as Chromium's `UnknownVizError` on CI machines) and
-  automatic re-runs that are recorded rather than hidden.
-- **M5 · Learning from results**: success and revert rates per kind of task and per
-  assistant feed triage; items that keep failing are parked with what was tried.
+All six were built on 2026-12-30 on the `master-edition` branch.
+
+- **M0 · Foundation** — done. The edition switch, the policy, the backlog, intake, the
+  cycle and `tools/master.cjs`.
+- **M1 · Master in the app** — done. The Master tab (status, Start, Pause, Stop, today's
+  spend, what needs you, the release) and the Master window (Overview, Work, Activity,
+  Learned, Settings), desktop notifications, the Master builds (`node build.cjs --master`,
+  `tools/build-linux.cjs --master`, `tools/build-mac.cjs --master`), the preview workflow
+  (`master-v<x.y.z>-rc.<n>` tags → GitHub pre-releases) and preview update checks.
+- **M2 · Worker and reviewer** — done. A worktree per item on `master/<slug>` from `next`
+  (node_modules linked), the worker run, staging and committing, `npm run check` and the
+  unit tests in the worktree, the branch pushed and the release workflow's dry run on the
+  chosen systems, a review by the other assistant, then a merge into `next` or a pull
+  request.
+- **M3 · Release train** — done. After the set number of merged changes: the next version
+  in every release file, notes, What's new, changelog and plan written from the merged
+  items, tested on every system, tagged as a Master preview, and published as a stable
+  release only after your approval (main fast-forwards; it is never overwritten).
+- **M4 · Continuous mode** — done. Working hours (also past midnight), rest between tasks,
+  budgets that pause with an alert, a daily digest (in the app and on Telegram),
+  failed GitHub runs read for flaky tests, and runs that failed only because of GitHub's
+  machines (Chromium's `UnknownVizError`, a runner never acquired) re-run once and recorded.
+- **M5 · Learning from results** — done. Each attempt is recorded on its item; success rates
+  by kind of work raise or lower items in the list; the worker for a kind of work is the
+  assistant with the better record, with the other given a turn every fifth task; an item
+  that failed once is tried again after three days with notes from the earlier attempts,
+  one that failed twice stays parked for you; a merge you revert on `next` counts against it.
+
+Still to do with real use: the first real loop on this repository, watching costs against
+the budget, and tuning briefs from the first reviews.

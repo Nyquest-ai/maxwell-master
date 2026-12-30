@@ -36,6 +36,8 @@ const SMOKES = ['smoke', 'parallel-chat-smoke', 'parallel-tools-smoke', 'extensi
   'chats-smoke',
   // 1.1: each assistant's own files on this PC.
   'own-files-smoke',
+  // Maxwell Master (docs/MASTER.md): the Master tab and window in the Master edition.
+  'master-smoke',
   // 0.93.2: file previews, with the fixtures npm run verify makes from dist/test-python (SETUP.md).
   'file-smoke'];
 const TIMEOUT = 5 * 60_000;

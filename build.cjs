@@ -11,7 +11,11 @@ const { NtExecutable, NtExecutableResource, Resource, Data } = require('resedit'
 
 const root = __dirname;
 const dist = path.join(root, 'dist');
-const out = path.join(dist, process.argv.includes('--stage') ? 'Maxwell-next' : 'Maxwell');
+// --master builds Maxwell Master (docs/MASTER.md): the same app with maxwellEdition "master"
+// in its packaged package.json, its own folder and its own name in the executable.
+const MASTER = process.argv.includes('--master');
+const NAME = MASTER ? 'Maxwell Master' : 'Maxwell';
+const out = path.join(dist, process.argv.includes('--stage') ? 'Maxwell-next' : NAME);
 const runtime = require('electron');
 const packageFile = path.join(root, 'package.json');
 const manifest = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
@@ -28,19 +32,31 @@ function inputs(file) {
   return [file, ...fs.readdirSync(file).sort().flatMap(name => inputs(path.join(file, name)))];
 }
 
-async function archive(stage) {
+// The Master edition is packed from a copy of the sources whose package.json names the
+// edition; the copy is checked against the originals file by file.
+function masterSource(stage) {
+  const from = path.join(stage, 'master-source');
+  fs.mkdirSync(from);
+  for (const name of ['LICENSE', 'NOTICE', 'src', 'vendor']) fs.cpSync(path.join(root, name), path.join(from, name), { recursive: true });
+  fs.writeFileSync(path.join(from, 'package.json'), JSON.stringify({ ...manifest, maxwellEdition: 'master', productName: 'Maxwell Master', maxwellLabel: require('./tools/release-names.cjs').masterLabel() }, null, 2) + '\n');
+  return from;
+}
+async function archive(stage, { master = MASTER } = {}) {
+  const base = master ? masterSource(stage) : root;
   // Maxwell's license and notices travel with the app (Apache-2.0 section 4).
-  const files = [packageFile, path.join(root, 'LICENSE'), path.join(root, 'NOTICE'), path.join(root, 'src'), path.join(root, 'vendor')].flatMap(inputs);
+  const files = [path.join(base, 'package.json'), path.join(base, 'LICENSE'), path.join(base, 'NOTICE'), path.join(base, 'src'), path.join(base, 'vendor')].flatMap(inputs);
   assert.equal(manifest.main, 'src/main.cjs');
-  assert(files.includes(path.join(root, manifest.main)), 'Missing Maxwell main process');
+  assert(files.includes(path.join(base, manifest.main)), 'Missing Maxwell main process');
   const target = path.join(stage, 'app.asar');
-  await asar.createPackageFromFiles(root, target, files);
+  await asar.createPackageFromFiles(base, target, files);
   assert.equal(asar.listPackage(target).length, files.length);
   for (const file of files) {
     if (!fs.statSync(file).isFile()) continue;
-    const packaged = asar.extractFile(target, path.relative(root, file));
+    const packaged = asar.extractFile(target, path.relative(base, file));
     assert(packaged.equals(fs.readFileSync(file)), `Archive validation failed for ${file}`);
+    if (master && path.relative(base, file) !== 'package.json') assert(packaged.equals(fs.readFileSync(path.join(root, path.relative(base, file)))), `Master copy differs for ${file}`);
   }
+  if (master) assert.equal(JSON.parse(asar.extractFile(target, 'package.json')).maxwellEdition, 'master');
   asar.uncache(target);
   console.log(`Verified ${files.length} application archive entries.`);
   // The header holds a SHA-256 for every file. Its own hash goes into Maxwell.exe (0.96).
@@ -85,7 +101,7 @@ function executable(stage, integrity) {
   version.setProductVersion(manifest.version, 1033);
   version.setStringValues({ lang: 1033, codepage: 1200 }, {
     CompanyName: manifest.author?.name || manifest.author || 'Maxwell',
-    ProductName: 'Maxwell', FileDescription: 'Maxwell', InternalName: 'Maxwell.exe',
+    ProductName: NAME, FileDescription: NAME, InternalName: 'Maxwell.exe',
     OriginalFilename: 'Maxwell.exe', LegalCopyright: manifest.copyright || '',
     FileVersion: manifest.version, ProductVersion: manifest.version,
   });
@@ -144,7 +160,7 @@ async function build() {
     fs.renameSync(path.join(stage, 'Maxwell.exe'), path.join(out, 'Maxwell.exe'));
     fs.renameSync(path.join(stage, 'Maxwell.ico'), path.join(out, 'Maxwell.ico'));
     fs.renameSync(path.join(stage, 'app.asar'), path.join(out, 'resources', 'app.asar'));
-    console.log(`Maxwell ${manifest.version} (unsigned) built at ${out}. Keep this folder together.`);
+    console.log(`${NAME} ${manifest.version} (unsigned) built at ${out}. Keep this folder together.`);
   } finally {
     assert.equal(path.dirname(fs.realpathSync(stage)), fs.realpathSync(dist));
     assert(path.basename(stage).startsWith('.relay-build-'));
@@ -154,4 +170,4 @@ async function build() {
 
 // tools/build-linux.cjs reuses the checked archive and the fuses (the Linux port).
 if (require.main === module) build().catch(error => { console.error(error); process.exitCode = 1; });
-module.exports = { archive, fuses, FUSES, FUSE_SENTINEL, inputs, directory };
+module.exports = { archive, fuses, FUSES, FUSE_SENTINEL, inputs, directory, MASTER, NAME };

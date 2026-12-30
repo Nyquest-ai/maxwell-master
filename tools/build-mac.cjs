@@ -19,15 +19,16 @@ const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { archive, fuses, directory } = require('../build.cjs');
+const { archive, fuses, directory, MASTER, NAME } = require('../build.cjs');
 
 const root = path.resolve(__dirname, '..');
 const dist = path.join(root, 'dist');
-const out = path.join(dist, 'Maxwell');
-const bundle = path.join(out, 'Maxwell.app');
+const out = path.join(dist, NAME);
+const bundle = path.join(out, NAME + '.app');
 const manifest = require('../package.json');
 const runtime = require('electron');
-const ID = 'ai.nyquest.maxwell';
+// Maxwell Master (--master) is a separate app to macOS: its own name and bundle ID.
+const ID = MASTER ? 'ai.nyquest.maxwell.master' : 'ai.nyquest.maxwell';
 const FRAMEWORK = path.join('Contents', 'Frameworks', 'Electron Framework.framework', 'Versions', 'A', 'Electron Framework');
 
 function run(file, args, options = {}) { execFileSync(file, args, { stdio: 'inherit', ...options }); }
@@ -76,8 +77,8 @@ async function build() {
     fs.writeFileSync(framework, fuses(fs.readFileSync(framework)));
     icon(path.join(resources, 'maxwell.icns'));
     plist('CFBundleExecutable', 'string', 'Maxwell');
-    plist('CFBundleName', 'string', 'Maxwell');
-    plist('CFBundleDisplayName', 'string', 'Maxwell');
+    plist('CFBundleName', 'string', NAME);
+    plist('CFBundleDisplayName', 'string', NAME);
     plist('CFBundleIdentifier', 'string', ID);
     plist('CFBundleShortVersionString', 'string', manifest.version);
     plist('CFBundleVersion', 'string', manifest.version);
@@ -99,7 +100,7 @@ async function build() {
     run('codesign', ['--force', '--deep', '--sign', '-', bundle]);
     run('codesign', ['--verify', '--deep', '--strict', bundle]);
     // The packaged UI tests read dist/Maxwell/resources/app.asar on every system.
-    fs.symlinkSync(path.join('Maxwell.app', 'Contents', 'Resources'), path.join(out, 'resources'));
+    fs.symlinkSync(path.join(NAME + '.app', 'Contents', 'Resources'), path.join(out, 'resources'));
     console.log(`Maxwell ${manifest.version} for macOS ${process.arch} (signed ad hoc) built at ${bundle}.`);
   } finally {
     assert(path.basename(stage).startsWith('.relay-build-'));
@@ -112,14 +113,15 @@ async function build() {
 function packages() {
   const release = path.join(dist, 'release');
   fs.mkdirSync(release, { recursive: true });
-  const name = require('./release-names.cjs').macName(manifest.version, process.arch);
+  const names = require('./release-names.cjs');
+  const name = MASTER ? names.masterName(names.masterLabel(), 'mac-' + process.arch, '.dmg') : names.macName(manifest.version, process.arch);
   const target = path.join(release, name);
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'maxwell-dmg-'));
   try {
-    run('ditto', [bundle, path.join(staging, 'Maxwell.app')]);
+    run('ditto', [bundle, path.join(staging, NAME + '.app')]);
     fs.symlinkSync('/Applications', path.join(staging, 'Applications'));
     fs.rmSync(target, { force: true });
-    run('hdiutil', ['create', '-volname', 'Maxwell', '-srcfolder', staging, '-ov', '-format', 'UDZO', '-fs', 'HFS+', target]);
+    run('hdiutil', ['create', '-volname', NAME, '-srcfolder', staging, '-ov', '-format', 'UDZO', '-fs', 'HFS+', target]);
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
