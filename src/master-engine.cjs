@@ -22,7 +22,9 @@ const DEFAULTS = Object.freeze({
   budget: { ...policy.DEFAULT_BUDGET }, taskMinutes: 45,
   schedule: { days: [0, 1, 2, 3, 4, 5, 6], from: 0, to: 24 }, pauseMinutes: 10,
   ci: { systems: ['windows', 'linux', 'mac-intel'], beforeMerge: true },
-  release: { after: 3 }, issues: true, digestHour: 18
+  release: { after: 3 }, issues: true, digestHour: 18,
+  // Windows, the installed copy: download newer Master previews and install them when idle.
+  autoUpdate: true
 });
 
 function check(ok, message) { if (!ok) throw Error(message); }
@@ -61,6 +63,7 @@ function checkSettings(input, old = DEFAULTS) {
   if (v.release) s.release = { after: Math.round(num(v.release.after, 1, 50, 3)) };
   if (v.issues !== undefined) s.issues = v.issues !== false;
   if (v.digestHour !== undefined) s.digestHour = Math.round(num(v.digestHour, 0, 23, 18));
+  if (v.autoUpdate !== undefined) s.autoUpdate = v.autoUpdate !== false;
   return s;
 }
 
@@ -155,7 +158,7 @@ class MasterEngine {
       learned: Object.entries(st.kinds).map(([kind, s]) => ({ kind, tries: s.tries, rate: Math.round(learn.rate(s) * 100), cost: Math.round(s.cost * 100) / 100 })),
       assistants: Object.entries(st.assistants).map(([id, kinds]) => ({ id, tries: Object.values(kinds).reduce((n, s) => n + s.tries, 0),
         rate: Math.round(learn.rate(Object.values(kinds).reduce((a, s) => ({ good: a.good + s.good, bad: a.bad + s.bad }), { good: 0, bad: 0 })) * 100) })),
-      digest: this.state.digest, update: this.state.update || null, label: require('../package.json').maxwellLabel || require('../package.json').version
+      digest: this.state.digest, update: this.state.update || null, staged: this.readyUpdate()?.label || '', selfUpdates: !!this.selfUpdates, label: require('../package.json').maxwellLabel || require('../package.json').version
     };
   }
 
@@ -291,7 +294,9 @@ class MasterEngine {
   }
   async sleep(ms) {
     const end = this.deps.now() + ms;
-    while (!this.stopAsked && this.deps.now() < end) await this.deps.wait(Math.min(5000, end - this.deps.now()));
+    this.resting = true;
+    try { while (!this.stopAsked && this.deps.now() < end) await this.deps.wait(Math.min(5000, end - this.deps.now())); }
+    finally { this.resting = false; }
   }
 
   // The Maxwell repository Master works on: a GitHub clone, and never Master's own
@@ -312,6 +317,71 @@ class MasterEngine {
     } catch (e) { this.log('note', { text: 'Could not check for a Master preview: ' + e.message }); }
     this.changed();
     return this.state.update;
+  }
+
+  // ---- updating itself (master-selfupdate.cjs; Windows, the installed copy)
+  // Between steps, or not running: safe to close for an update.
+  idle() { return !this.loop || !!this.resting; }
+  // The unpacked preview waiting to replace this copy, while it is still on disk.
+  readyUpdate() {
+    const s = this.state.staged;
+    return s?.dir && fs.existsSync(path.join(s.dir, 'Maxwell.exe')) ? s : null;
+  }
+  // A newer preview: download, check and unpack it once. Not after two failed installs of it.
+  async prepareUpdate({ installDir }) {
+    const u = await this.checkUpdate({ force: true });
+    if (!u?.windows || this.settings.autoUpdate === false || this.preparing) return null;
+    if (this.state.updateFailures?.label === u.label && this.state.updateFailures.count >= 2) return null;
+    const ready = this.readyUpdate();
+    if (ready?.label === u.label) return ready;
+    this.preparing = true;
+    try {
+      this.log('note', { text: 'Downloading Maxwell Master ' + u.label });
+      const dir = await (this.deps.selfUpdate || require('./master-selfupdate.cjs')).prepare(u, { installDir });
+      this.state.staged = { label: u.label, dir, at: this.deps.now() };
+      this.log('update-ready', { label: u.label });
+      this.alert('Maxwell Master ' + u.label + ' is ready', 'It installs itself and reopens when Master is idle, or when you quit. Restart now from Master to install it sooner.');
+      return this.state.staged;
+    } catch (e) {
+      this.log('error', { text: 'Master update ' + u.label + ': ' + e.message });
+      return null;
+    } finally { this.preparing = false; this.changed(); }
+  }
+  // Just before Master closes for the update: resume the loop afterwards if it ran.
+  beforeUpdate(label) {
+    this.state.resumeAfterUpdate = !!this.loop && !this.stopAsked;
+    this.state.installing = label;
+    this.log('update-install', { label });
+    this.saveState();
+  }
+  updateFailed(text) {
+    const label = this.state.installing || '';
+    delete this.state.installing;
+    delete this.state.resumeAfterUpdate;
+    const f = this.state.updateFailures?.label === label ? this.state.updateFailures : { label, count: 0 };
+    this.state.updateFailures = { label, count: f.count + 1 };
+    this.log('error', { text: 'Master update ' + label + ' did not install: ' + text });
+    this.changed();
+  }
+  // Opened again by the update's waiter (code 0 installed), or after any start.
+  afterStart(result) {
+    const label = require('../package.json').maxwellLabel || require('../package.json').version;
+    if (result) {
+      if (result.code === 0) {
+        delete this.state.staged; delete this.state.updateFailures; delete this.state.update;
+        this.log('updated', { label });
+        this.alert('Maxwell Master updated to ' + label, 'Your settings, backlog and projects are as you left them.');
+      } else {
+        const why = { 1: 'the old copy could not be moved', 2: 'the new copy could not go in', 3: 'Master was still open' }[result.code] || 'code ' + result.code;
+        this.updateFailed(why + '. ' + label + ' is still installed; see update.log in the Master profile');
+        this.alert('Maxwell Master was not updated', 'The update did not install (' + why + '), so ' + label + ' is still in place.');
+      }
+    }
+    delete this.state.installing;
+    const resume = this.state.resumeAfterUpdate;
+    delete this.state.resumeAfterUpdate;
+    this.saveState();
+    if (resume && this.settings.repo) this.start().catch(e => this.log('error', { text: 'Could not resume after the update: ' + e.message }));
   }
 
   // ---- releases (M3)
@@ -409,7 +479,9 @@ class MasterEngine {
       case 'masterRelease': { check(this.settings.repo, 'Choose your Maxwell repository folder first.'); check(!this.loop, 'Pause Master first; it prepares releases itself while running.'); this.abort = new AbortController(); await this.releaseTrain({ force: true }); return this.view(); }
       case 'masterApprove': return this.approve(data);
       case 'masterDigest': this.digest(); this.changed(); return this.view();
-      case 'masterUpdate': await this.checkUpdate({ force: true }); return this.view();
+      // The installed copy on Windows also downloads and unpacks it (master-selfupdate.cjs).
+      case 'masterUpdate': if (this.selfUpdates) await this.prepareUpdate({ installDir: this.selfUpdates.installDir }); else await this.checkUpdate({ force: true }); return this.view();
+      case 'masterUpdateInstall': check(this.selfUpdates, 'Only the installed Maxwell Master on Windows updates itself. Open the release to download it.'); await this.selfUpdates.install(); return this.view();
       default: throw Error('Unknown Master request.');
     }
   }
