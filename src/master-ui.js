@@ -10,7 +10,9 @@ const masterUI=(()=>{
   const DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   const money=n=>'$'+(Number(n)||0).toFixed(2);
   const when=t=>new Date(t).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
-  const active=()=>state?.edition==='master';
+  // Asked on every render of the side panel; it also names the window, to tell the two
+  // apps apart in the taskbar and Alt+Tab.
+  const active=()=>{const on=state?.edition==='master';if(on&&document.title!=='Maxwell Master')document.title='Maxwell Master';return on;};
 
   // The side panel tab.
   function side(){

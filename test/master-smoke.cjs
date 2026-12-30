@@ -57,6 +57,8 @@ async function smoke() {
 
   // The Master tab and its notice.
   assert.equal(await run('state.edition'), 'master');
+  // Named in the taskbar before the Master tab is ever opened.
+  await until('document.title==="Maxwell Master"');
   await click('panelTab', 'master');
   await until('document.querySelector("#inspector .master")');
   assert.match(await run('document.querySelector("#inspector .masterNotice").textContent'), /spends tokens[\s\S]*Use Maxwell for everyday work/);

@@ -59,7 +59,7 @@ function link(dest) {
   const script = path.join(root, 'dist', 'master-shortcut.cjs');
   fs.writeFileSync(script, "const { app, shell } = require('electron');\n" +
     "const [file, target, appUserModelId, description] = process.argv.slice(-4);\n" +
-    "app.whenReady().then(() => { const ok = shell.writeShortcutLink(file, 'replace', { target, cwd: require('path').dirname(target), icon: require('path').join(require('path').dirname(target), 'Maxwell.ico'), iconIndex: 0, appUserModelId, description }); process.exitCode = ok ? 0 : 1; app.quit(); });\n");
+    "app.whenReady().then(() => { const ok = shell.writeShortcutLink(file, 'create', { target, cwd: require('path').dirname(target), icon: require('path').join(require('path').dirname(target), 'Maxwell.ico'), iconIndex: 0, appUserModelId, description }); process.exitCode = ok ? 0 : 1; app.quit(); });\n");
   try {
     execFileSync(electron, [script, shortcut(), path.join(dest, 'Maxwell.exe'), EDITIONS.master.appId, EDITIONS.master.name + ': improves and releases Maxwell'], { stdio: 'inherit', env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'ELECTRON_RUN_AS_NODE')) });
   } finally { fs.rmSync(script, { force: true }); }
