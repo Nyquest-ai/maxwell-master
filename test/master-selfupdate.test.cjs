@@ -314,8 +314,13 @@ test('Master runs the repository’s tests with Node 22 or later when there is o
   const { testRunner } = require('../src/master-engine.cjs');
   const dir = temp(), name = process.platform === 'win32' ? 'node.exe' : 'node';
   for (const v of ['old', 'new']) { fs.mkdirSync(path.join(dir, v)); fs.writeFileSync(path.join(dir, v, name), ''); }
-  const probe = file => (file.includes(path.join(dir, 'old')) ? '20.11.0' : '24.4.0');
+  // Only this test's own "new" folder is Node 24; any other node (its "old" one, or a real one in
+  // /usr/local/bin on the machine running the test) counts as too old.
+  const probe = file => (file.startsWith(path.join(dir, 'new') + path.sep) ? '24.4.0' : '20.11.0');
   const env = { PATH: [path.join(dir, 'missing'), path.join(dir, 'old'), path.join(dir, 'new')].join(path.delimiter) };
   assert.deepEqual(testRunner({ env, probe }), { exe: path.join(dir, 'new', name), node: true });
   assert.deepEqual(testRunner({ env: { PATH: path.join(dir, 'old') }, probe }), { exe: process.execPath, node: false });
+  // An old Node in one of the usual folders (here Program Files\nodejs) is skipped too.
+  fs.mkdirSync(path.join(dir, 'pf', 'nodejs'), { recursive: true }); fs.writeFileSync(path.join(dir, 'pf', 'nodejs', name), '');
+  assert.deepEqual(testRunner({ env: { PATH: path.join(dir, 'old'), ProgramFiles: path.join(dir, 'pf') }, probe }), { exe: process.execPath, node: false });
 });
