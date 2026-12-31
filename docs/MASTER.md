@@ -169,6 +169,13 @@ Master itself** in Master's settings or on its Updates page (Settings → Update
 at the top left), which shows the preview you run and whether this copy updates itself. A portable folder, a source checkout, macOS and Linux
 show the release link instead.
 
+Staging uses Electron's plain file functions (`original-fs`) and reads the package's
+`package.json` straight from its `app.asar`: Electron's own `fs` treats `.asar` files as folders
+and keeps them open after a read, which made every try fail with EPERM in rc.2 and rc.3.
+
+Master runs Maxwell's checks and unit tests with Node 22 or later (from PATH or its usual
+folders), which the tests are written for, and with Maxwell.exe as Node only when there is none.
+
 The first copy has to be installed once by hand (above), or by unpacking a preview's
 `.zip` so that `Maxwell.exe` is in `%LOCALAPPDATA%\Programs\Maxwell Master`.
 

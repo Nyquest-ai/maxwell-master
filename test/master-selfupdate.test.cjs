@@ -260,3 +260,62 @@ test('the waiter stops helpers the install left open, but never a Master window'
   assert.equal(app.exitCode, null, 'the Master window still runs');
   assert.ok(fs.existsSync(staged2), 'the staged copy waits for another time');
 });
+
+// A real app.asar holding a package.json, as a Master build has.
+async function realAsar(dir, manifest) {
+  const src = path.join(dir, 'asar-src');
+  fs.mkdirSync(src, { recursive: true });
+  fs.writeFileSync(path.join(src, 'package.json'), JSON.stringify(manifest));
+  fs.writeFileSync(path.join(src, 'other.txt'), 'x'.repeat(5000));
+  const file = path.join(dir, 'app.asar');
+  await require('@electron/asar').createPackage(src, file);
+  return file;
+}
+
+test('asarFile reads one file from a real archive and closes it', async () => {
+  const dir = temp();
+  const file = await realAsar(dir, { maxwellEdition: 'master', maxwellLabel: '1.1.0-rc.4' });
+  assert.deepEqual(JSON.parse(su.asarFile(file, 'package.json')), { maxwellEdition: 'master', maxwellLabel: '1.1.0-rc.4' });
+  assert.throws(() => su.asarFile(file, 'missing.json'), /has no missing\.json/);
+  fs.writeFileSync(path.join(dir, 'bad.asar'), 'not an archive at all');
+  assert.throws(() => su.asarFile(path.join(dir, 'bad.asar'), 'package.json'), /damaged/);
+  fs.rmSync(file); // nothing keeps it open
+});
+
+// Master stages inside Electron, where fs treats app.asar as a folder and keeps it open after
+// a read. Run stage there, with the real manifest reader, twice, then remove what it staged.
+test('staging works inside Electron, where .asar files are folders to fs', { timeout: 120000 }, async () => {
+  const root = temp(), installDir = path.join(root, 'Maxwell Master');
+  const asarFile = await realAsar(root, { maxwellEdition: 'master', maxwellLabel: '1.1.0-rc.4' });
+  const script = path.join(root, 'stage.cjs');
+  fs.writeFileSync(script, `
+    const path = require('path'), fs = require('fs');
+    const su = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'master-selfupdate.cjs'))});
+    const [installDir, asarFile] = process.argv.slice(2);
+    const unpack = async (zip, dest) => {
+      const d = path.join(dest, 'Maxwell Master', 'resources');
+      require('original-fs').mkdirSync(d, { recursive: true });
+      require('original-fs').writeFileSync(path.join(dest, 'Maxwell Master', 'Maxwell.exe'), 'exe');
+      require('original-fs').copyFileSync(asarFile, path.join(d, 'app.asar'));
+    };
+    (async () => {
+      const a = await su.stage('z.zip', { installDir, label: '1.1.0-rc.4', unpack });
+      const b = await su.stage('z.zip', { installDir, label: '1.1.0-rc.4', unpack });
+      await su.stage('z.zip', { installDir, label: '1.1.0-rc.9', unpack }).then(() => { throw Error('wrong label accepted'); }, e => { if (!/not 1\\.1\\.0-rc\\.9/.test(e.message)) throw e; });
+      require('original-fs').rmSync(installDir + '.update', { recursive: true, force: true });
+      console.log('STAGED', a === b, require('original-fs').existsSync(installDir + '.update'));
+    })().catch(e => { console.log('FAILED', e.message); process.exit(1); });`);
+  const electron = require('electron');
+  const r = spawnSync(electron, [script, installDir, asarFile], { encoding: 'utf8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 100000 });
+  assert.equal(r.stdout.trim(), 'STAGED true false', r.stdout + r.stderr);
+});
+
+test('Master runs the repository’s tests with Node 22 or later when there is one', () => {
+  const { testRunner } = require('../src/master-engine.cjs');
+  const dir = temp(), name = process.platform === 'win32' ? 'node.exe' : 'node';
+  for (const v of ['old', 'new']) { fs.mkdirSync(path.join(dir, v)); fs.writeFileSync(path.join(dir, v, name), ''); }
+  const probe = file => (file.includes(path.join(dir, 'old')) ? '20.11.0' : '24.4.0');
+  const env = { PATH: [path.join(dir, 'missing'), path.join(dir, 'old'), path.join(dir, 'new')].join(path.delimiter) };
+  assert.deepEqual(testRunner({ env, probe }), { exe: path.join(dir, 'new', name), node: true });
+  assert.deepEqual(testRunner({ env: { PATH: path.join(dir, 'old') }, probe }), { exe: process.execPath, node: false });
+});

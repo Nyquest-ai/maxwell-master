@@ -76,10 +76,31 @@ function working(schedule, t = new Date()) {
   return schedule.from < schedule.to ? h >= schedule.from && h < schedule.to : h >= schedule.from || h < schedule.to;
 }
 
+// Maxwell's tests are written for Node. Electron's own Node treats .asar files as folders and
+// keeps them open, so several fail there (worktrees, packaging). Use Node 22 or later from PATH
+// or its usual folders, and Maxwell.exe as Node only when there is none.
+let runner = null;
+function testRunner({ env = process.env, platform = process.platform, probe } = {}) {
+  if (runner && !probe) return runner;
+  const name = platform === 'win32' ? 'node.exe' : 'node';
+  const dirs = [...String(env.PATH || env.Path || '').split(path.delimiter), env.ProgramFiles && path.join(env.ProgramFiles, 'nodejs'),
+    env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs', 'nodejs'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']
+    .map(d => String(d || '').trim().replace(/^"|"$/g, '')).filter(d => path.isAbsolute(d));
+  const version = probe || (file => childProcess.execFileSync(file, ['-p', 'process.versions.node'], { encoding: 'utf8', timeout: 10_000, windowsHide: true, env: { ...env, ELECTRON_RUN_AS_NODE: '' } }).trim());
+  for (const d of [...new Set(dirs)]) {
+    const file = path.join(d, name);
+    try { if (fs.statSync(file).isFile() && Number(version(file).split('.')[0]) >= 22) return (runner = { exe: file, node: true }); } catch { /* not this one */ }
+  }
+  return (runner = { exe: process.execPath, node: false });
+}
+
 // npm run check and the unit tests in a task's worktree.
 function localTests(dir, signal) {
+  const run = testRunner();
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: run.node ? '' : '1' };
+  if (run.node) delete env.ELECTRON_RUN_AS_NODE;
   const step = args => new Promise(resolve => {
-    const child = childProcess.spawn(process.execPath, args, { cwd: dir, windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = childProcess.spawn(run.exe, args, { cwd: dir, windowsHide: true, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let tail = '';
     const keep = c => { tail = (tail + c).slice(-6000); };
     child.stdout.on('data', keep); child.stderr.on('data', keep);
@@ -490,4 +511,4 @@ class MasterEngine {
   shutdown() { this.stopAsked = true; this.abort?.abort(); this.saveState(); }
 }
 
-module.exports = { DEFAULTS, MasterEngine, checkSettings, working, localTests };
+module.exports = { DEFAULTS, MasterEngine, checkSettings, working, localTests, testRunner };
