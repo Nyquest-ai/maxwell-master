@@ -54,17 +54,39 @@ async function worktree(repo, root, name, { run = git } = {}) {
   const branch = 'master/' + slug(name);
   check(policy.pushable(branch), 'Not a branch Master may use: ' + branch);
   const dir = path.join(root, slug(name));
-  if (fs.existsSync(dir)) await remove(repo, dir, { run });
+  if (exists(dir)) await remove(repo, dir, { run });
+  check(!exists(dir), 'Master could not clear the old task folder ' + dir + '. Delete it, then move the task back to Ready.');
   fs.mkdirSync(root, { recursive: true });
-  await run(['worktree', 'add', '--force', '-B', branch, dir, 'origin/' + NEXT], { cwd: repo });
+  // git's first line is only "Preparing worktree (…)"; say what actually stopped it.
+  await run(['worktree', 'add', '--force', '-B', branch, dir, 'origin/' + NEXT], { cwd: repo }).catch(e => {
+    throw Error('git worktree add failed: ' + (lines(e.stderr || '').find(l => /^(fatal|error):/.test(l)) || e.message));
+  });
   const modules = path.join(repo, 'node_modules');
   if (fs.existsSync(modules) && !fs.existsSync(path.join(dir, 'node_modules'))) fs.symlinkSync(modules, path.join(dir, 'node_modules'), 'junction');
   return { dir, branch, base: 'origin/' + NEXT };
 }
 async function remove(repo, dir, { run = git } = {}) {
-  try { fs.rmSync(path.join(dir, 'node_modules'), { force: true }); } catch { /* the link only */ }
-  await run(['worktree', 'remove', '--force', dir], { cwd: repo }).catch(() => fs.rmSync(dir, { recursive: true, force: true }));
+  try { unlinkLink(path.join(dir, 'node_modules')); } catch { /* the link only */ }
+  await run(['worktree', 'remove', '--force', dir], { cwd: repo }).catch(() => {});
+  removeTree(dir);
   await run(['worktree', 'prune'], { cwd: repo }).catch(() => {});
+}
+
+// A task folder can hold what its tests left behind, including junctions whose target is
+// gone. Under Electron (Master's own runtime) fs.rmSync leaves such a folder in place without
+// an error, and git then refuses the folder on every later try. So walk the tree with the
+// plain file functions: links are removed as entries and never followed (the node_modules link
+// keeps the repository's own folder), everything else is deleted.
+const ofs = process.versions.electron ? require('original-fs') : fs;
+const exists = p => { try { ofs.lstatSync(p); return true; } catch { return false; } };
+function unlinkLink(p) { if (ofs.lstatSync(p).isSymbolicLink()) { try { ofs.unlinkSync(p); } catch { ofs.rmdirSync(p); } } }
+function removeTree(p) {
+  let st;
+  try { st = ofs.lstatSync(p); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
+  if (st.isSymbolicLink()) return unlinkLink(p);
+  if (!st.isDirectory()) { try { ofs.unlinkSync(p); } catch { ofs.chmodSync(p, 0o666); ofs.unlinkSync(p); } return; }
+  for (const name of ofs.readdirSync(p)) removeTree(path.join(p, name));
+  ofs.rmdirSync(p);
 }
 
 // Everything the assistant changed, staged, as { files: [{ path, added, removed, status }] }.

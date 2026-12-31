@@ -74,6 +74,44 @@ test('git: next is started from main, a task gets its own worktree and branch, a
   await assert.rejects(mgit.inspect(repo), /origin must be on GitHub/);
 });
 
+// What a failed run left in a task folder: test scratch folders with junctions whose target is
+// gone, and no .git. Master runs in Electron, where fs.rmSync leaves such a folder without an
+// error, so git refused the folder on every later try ("Preparing worktree …").
+function leftover(dir, keep) {
+  const out = path.join(dir, 'test', 'relay-ptools-x', 'outside'), link = path.join(dir, 'test', 'relay-ptools-x', 'proj', 'escape');
+  fs.mkdirSync(out, { recursive: true }); fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync(out, link, 'junction'); fs.rmSync(out, { recursive: true });
+  fs.symlinkSync(keep, path.join(dir, 'node_modules'), 'junction');
+}
+
+test('git: a task folder left by a failed run, with dangling junctions, is cleared and the task starts again', async t => {
+  const { d, repo } = repos(t);
+  await mgit.ensureNext(repo);
+  const root = path.join(d, 'wt');
+  leftover(path.join(root, 'retry-screenshots'), path.join(repo, 'node_modules'));
+  const wt = await mgit.worktree(repo, root, 'Retry screenshots');
+  assert.ok(fs.existsSync(path.join(wt.dir, 'a.txt')), 'checked out');
+  assert.ok(!fs.existsSync(path.join(wt.dir, 'test')), 'the leftovers are gone');
+  assert.ok(fs.existsSync(path.join(repo, 'node_modules', 'x.js')), 'a link is removed, never followed');
+  await mgit.remove(repo, wt.dir);
+  assert.equal(fs.existsSync(wt.dir), false);
+  // git's real reason is reported, not its first line.
+  await assert.rejects(mgit.worktree(repo, path.join(d, 'nowhere'), 'x', { run: () => Promise.reject(Object.assign(Error('Preparing worktree (new branch)'), { stderr: 'Preparing worktree (new branch)\nfatal: invalid reference: origin/next\n' })) }),
+    /git worktree add failed: fatal: invalid reference/);
+});
+
+test('git: the same leftovers are cleared inside Electron, where Master runs', { skip: process.platform !== 'win32' && 'junctions are Windows folders' }, async t => {
+  const d = temp(t), dir = path.join(d, 'task'), keep = path.join(d, 'keep');
+  fs.mkdirSync(keep); fs.writeFileSync(path.join(keep, 'x.js'), '');
+  leftover(dir, keep);
+  const script = path.join(d, 'run.cjs');
+  fs.writeFileSync(script, `require(${JSON.stringify(path.join(__dirname, '..', 'src', 'master-git.cjs'))}).remove(process.argv[2], process.argv[3], { run: () => Promise.reject(Error('not a worktree')) })
+    .then(() => console.log('CLEARED', require('fs').existsSync(process.argv[3])), e => console.log('FAILED', e.message));`);
+  const r = require('node:child_process').spawnSync(require('electron'), [script, d, dir], { encoding: 'utf8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 60000 });
+  assert.equal(r.stdout.trim(), 'CLEARED false', r.stdout + r.stderr);
+  assert.ok(fs.existsSync(path.join(keep, 'x.js')), 'the link target is kept');
+});
+
 test('git: CI results map to systems, failures from GitHub machines are re-run once and recorded', async () => {
   assert.deepEqual(mgit.checksFromJobs([{ name: 'build', conclusion: 'success' }, { name: 'linux', conclusion: 'failure' }, { name: 'mac / mac', conclusion: 'success' }, { name: 'mac-arm / mac', conclusion: 'cancelled' }, { name: 'publish', conclusion: 'skipped' }]),
     { windows: true, linux: false, 'mac-intel': true, 'mac-arm': undefined });
