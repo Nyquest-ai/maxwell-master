@@ -11,10 +11,13 @@ const gambitThemes={
 const systemDark=matchMedia('(prefers-color-scheme: dark)');
 let themeSample='', shownMark='';
 function gambitMark(){return 'marks/'+(document.body.dataset.theme||'ink')+'.png';}
+// Maxwell Master is always black (body.masterEdition over Obsidian), so it never looks like everyday Maxwell.
 function applyTheme(){
   const name=themeSample||state?.prefs.theme||'ink';
-  const mode=name==='system'?(systemDark.matches?'dark':'light'):name;
+  const master=state?.edition==='master';
+  const mode=master?'dark':name==='system'?(systemDark.matches?'dark':'light'):name;
   document.body.dataset.theme=mode;
+  document.body.classList.toggle('masterEdition',master);
   const badge=document.querySelector('#foot [data-do=themes] small');
   if(badge)badge.textContent=gambitThemes[name][0];
   if(shownMark!==mode){
