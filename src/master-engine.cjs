@@ -282,8 +282,13 @@ class MasterEngine {
     await this.target(this.settings.repo);
     this.stopAsked = false;
     this.abort = new AbortController();
+    // Pressing Start means the maintainer has looked: the failures-in-a-row stop starts counting
+    // again. Without this the loop paused again at once for the same failures. Spending and the
+    // day's task count are real limits and stay.
+    const failed = this.state.spent?.failuresInARow || 0;
+    if (failed) this.state.spent = { ...this.state.spent, failuresInARow: 0 };
     this.set('running', { reason: '' });
-    this.log('start', {});
+    this.log('start', failed ? { cleared: failed } : {});
     this.loop = this.run().catch(e => { this.set('paused', { reason: e.message, step: '' }); this.log('error', { text: e.message }); }).finally(() => { this.loop = null; });
     return this.view();
   }
