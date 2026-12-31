@@ -4,7 +4,7 @@
 // Stop, today's spend and what needs you; the window has the work list, activity, what
 // Master learned, the release waiting for approval, and settings.
 const masterUI=(()=>{
-  let data=null,tab='overview',confirm='';
+  let data=null,tab='overview',confirm='',pristine=null; // pristine: the Settings form as drawn, to see unsaved changes
   const STATUS={off:'Off',running:'Running',paused:'Paused',stopping:'Stopping'};
   const STATE={proposed:'Proposed',ready:'Ready',working:'Working',verifying:'Testing',reviewing:'In review',waiting:'Needs you',merged:'Merged into next',released:'Released',parked:'Parked',done:'Closed'};
   const DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
@@ -115,12 +115,21 @@ const masterUI=(()=>{
       btn('dismiss','','Close','outline')+
       (tab==='settings'?btn('masterSave','check','Save settings','primary'):running?btn('masterPause','clock','Pause','outline')+btn('masterStop','stop','Stop','outline'):btn('masterStart','bolt','Start','primary'));
     modal('Maxwell Master',body,foot,true);
+    pristine=tab==='settings'?JSON.stringify(collect()):null;
   }
   async function load(){data=await call('masterView');draw();}
   async function act(op,arg){
     let done='';
     if(op==='masterOpen'){tab=arg||tab;confirm='';return load();}
-    if(op==='masterTab'){tab=arg;confirm='';return draw();}
+    if(op==='masterTab'){
+      // Leaving Settings with changes saves them: the Start button is on the other pages, so
+      // changes that needed Save settings were lost on the way to it. If they cannot be saved
+      // (the loop is running), the error shows and Settings stays open.
+      if(tab==='settings'&&arg!=='settings'&&pristine!==null&&JSON.stringify(collect())!==pristine){
+        data=await call('masterSettings',collect());sync(data);done='Master settings saved';
+      }
+      tab=arg;confirm='';draw();if(done)say(done);return;
+    }
     if(op==='masterApprove'){
       if(confirm!=='approve'){confirm='approve';return draw();}
       confirm='';

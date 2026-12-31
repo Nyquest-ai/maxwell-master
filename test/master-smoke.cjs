@@ -132,7 +132,15 @@ async function smoke() {
   const saved = JSON.parse(fs.readFileSync(path.join(profile, 'master', 'settings.json'), 'utf8'));
   assert.equal(saved.budget.dailyUsd, 7.5); assert.equal(saved.worker, 'codex');
   await shot('master-settings');
-  console.log('PASS · settings: budget and worker saved');
+  // Going to another page (where Start is) without pressing Save keeps the change.
+  await run('document.querySelector("#msFails").value="4"');
+  await click('masterTab', 'overview');
+  await said('Master settings saved');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(profile, 'master', 'settings.json'), 'utf8')).budget.failuresInARow, 4);
+  await click('masterTab', 'settings');
+  await until('document.querySelector("#msFails")');
+  assert.equal(await run('document.querySelector("#msFails").value'), '4');
+  console.log('PASS · settings: budget and worker saved, and leaving the page saves too');
 
   // Learned: the attempt counted against coverage work.
   await click('masterTab', 'learned');
