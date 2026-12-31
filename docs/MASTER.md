@@ -85,6 +85,12 @@ effect (git, GitHub, assistants, spending) goes through one place that the polic
   after the current step; **Stop** ends the assistant run at once.
 - **Everything is logged** to the profile: each step, command, cost and decision.
 
+## Its look
+
+Master is always black with a gold accent, whatever theme is chosen, and the top left reads
+**Maxwell Master** with the preview it runs (such as v1.1.0-rc.3), so it never looks like
+everyday Maxwell.
+
 ## Using it
 
 1. **Get Maxwell Master.** Download the newest `Maxwell Master …-rc.N` pre-release from
@@ -152,12 +158,15 @@ is a Master build of exactly that preview. Then it installs it:
 - **when you quit Master**; or
 - **with Restart now** on the Master tab.
 
-A hidden waiter waits for Master to close, moves the old copy to `Maxwell Master.previous`,
+A hidden waiter waits for Master to close (after 15 seconds it stops helpers this install left
+open, such as the tool bridge an assistant's CLI keeps, but never a Master window), moves the
+old copy to `Maxwell Master.previous`,
 moves the new one in, removes the old one and opens Master again. If the loop was running,
 it carries on. If the new copy can't go in, the old one goes back and Master says so;
 after two failed tries Master stops installing that preview on its own. Each step is in
 `update.log` in the Master profile's `master` folder. Turn it off with **Update Maxwell
-Master itself** in Master's settings. A portable folder, a source checkout, macOS and Linux
+Master itself** in Master's settings or on its Updates page (Settings → Updates, or the version
+at the top left), which shows the preview you run and whether this copy updates itself. A portable folder, a source checkout, macOS and Linux
 show the release link instead.
 
 The first copy has to be installed once by hand (above), or by unpacking a preview's

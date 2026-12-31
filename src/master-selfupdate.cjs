@@ -100,18 +100,31 @@ async function prepare(update, { installDir: dir, fetchImpl, tempDir, unpack, re
 }
 
 // The waiter's PowerShell. Paths are checked for quotes and $ before they get here.
-function swapScript({ staged, installDir: dir, exe, pid, reopen, log, args = [] }) {
+// Helpers this install started (the tool bridge an assistant's CLI keeps open, the PDF reader:
+// Maxwell.exe running app.asar\src\*.cjs as Node, Chromium's --type= children, the terminal's
+// own programs) can outlive Master and keep its folder locked. Once Master has closed they serve
+// nothing, so after grace seconds the waiter stops them. A Master window from this install
+// (Maxwell.exe without those) is never stopped; the update then waits for another time.
+function swapScript({ staged, installDir: dir, exe, pid, reopen, log, args = [], grace = 15, total = 60 }) {
   const q = s => "'" + s + "'";
-  const open = "(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir + '\\', [StringComparison]::OrdinalIgnoreCase) })";
+  const open = "(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir + '\\', [StringComparison]::OrdinalIgnoreCase) })";
+  const app = "($_.Name -ieq 'Maxwell.exe' -and [string]$_.CommandLine -notmatch '--type=' -and [string]$_.CommandLine -notmatch 'app\\.asar\\\\src\\\\')";
   return [
     '$log=' + q(log) + '; $dir=' + q(dir) + '; $staged=' + q(staged) + '; $old=$dir + ' + q('.previous') + '; $exe=' + q(exe),
     "function Note($m) { Add-Content -LiteralPath $log -Value ((Get-Date).ToString('s') + ' ' + $m) -ErrorAction SilentlyContinue }",
     "Note 'waiting for Maxwell Master " + Number(pid) + "'",
     'Wait-Process -Id ' + Number(pid) + ' -Timeout 120 -ErrorAction SilentlyContinue',
-    '$end = (Get-Date).AddSeconds(60)',
-    'while (' + open + ' -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 250 }',
+    '$start = Get-Date',
+    'while (' + open + ' -and (Get-Date) -lt $start.AddSeconds(' + Number(grace) + ')) { Start-Sleep -Milliseconds 250 }',
+    '$left = @(' + open + ')',
+    'if ($left.Count -and -not @($left | Where-Object { ' + app + ' }).Count) {',
+    "  Note ('stopping helpers left open: ' + (($left | ForEach-Object { $_.Name + ' ' + $_.ProcessId }) -join ', '))",
+    '  $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+    '}',
+    'while (' + open + ' -and (Get-Date) -lt $start.AddSeconds(' + Number(total) + ')) { Start-Sleep -Milliseconds 250 }',
     '$code = 0',
-    'if (' + open + ") { Note 'Maxwell Master still open after 60 seconds'; $code = 3 } else {",
+    '$still = @(' + open + ')',
+    "if ($still.Count) { Note ('Maxwell Master still open after " + Number(total) + " seconds: ' + (($still | ForEach-Object { $_.Name + ' ' + $_.ProcessId }) -join ', ')); $code = 3 } else {",
     '  try {',
     '    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction Stop }',
     "    Rename-Item -LiteralPath $dir -NewName (Split-Path -Leaf $old) -ErrorAction Stop; Note 'moved the old copy aside'",
