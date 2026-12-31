@@ -369,6 +369,20 @@ test('engine: a protected change becomes a pull request, budgets pause the loop 
   assert.ok(c2.some(c => c[0] === 'telegram' && /paused/.test(c[1])));
   assert.ok(!c2.some(c => c[0] === 'work'));
 
+  // After "3 tasks in a row failed", pressing Start runs again instead of pausing for the same
+  // failures; the day's spending limit still holds (above).
+  const { e: e3, dir: d3, calls: c3 } = engine(t);
+  e3.settings = checkSettings({ repo: d3 }, e3.settings);
+  e3.state.spent = { day: '2027-01-04', today: 0.7, tasksToday: 2, failuresInARow: 3 };
+  e3.set('paused', { reason: '3 tasks in a row failed. Master paused so you can look.' });
+  e3.backlog.add({ kind: 'bug', ref: 'f', title: 'Try again', state: 'ready' });
+  await e3.start(); await e3.loop;
+  assert.ok(c3.some(c => c[0] === 'work'), 'the loop worked on a task');
+  assert.doesNotMatch(e3.state.reason, /in a row failed/);
+  assert.equal(e3.state.spent.failuresInARow, 0);
+  assert.equal(e3.state.spent.tasksToday, 3);
+  assert.ok(e3.view().log.some(l => l.kind === 'start' && l.cleared === 3));
+
   const issue = e2.backlog.add({ kind: 'issue', ref: 'issue#5', title: 'Issue #5', untrusted: true }).item;
   await assert.rejects(e2.command('masterItem', { key: issue.key, action: 'fly' }), /Unknown action/);
   await e2.command('masterItem', { key: issue.key, action: 'ready' });
