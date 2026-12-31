@@ -82,6 +82,7 @@ function working(schedule, t = new Date()) {
 let runner = null;
 function testRunner({ env = process.env, platform = process.platform, probe } = {}) {
   if (runner && !probe) return runner;
+  const keep = found => (probe ? found : (runner = found)); // a test's probe never fills the cache
   const name = platform === 'win32' ? 'node.exe' : 'node';
   const dirs = [...String(env.PATH || env.Path || '').split(path.delimiter), env.ProgramFiles && path.join(env.ProgramFiles, 'nodejs'),
     env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs', 'nodejs'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']
@@ -89,9 +90,9 @@ function testRunner({ env = process.env, platform = process.platform, probe } = 
   const version = probe || (file => childProcess.execFileSync(file, ['-p', 'process.versions.node'], { encoding: 'utf8', timeout: 10_000, windowsHide: true, env: { ...env, ELECTRON_RUN_AS_NODE: '' } }).trim());
   for (const d of [...new Set(dirs)]) {
     const file = path.join(d, name);
-    try { if (fs.statSync(file).isFile() && Number(version(file).split('.')[0]) >= 22) return (runner = { exe: file, node: true }); } catch { /* not this one */ }
+    try { if (fs.statSync(file).isFile() && Number(version(file).split('.')[0]) >= 22) return keep({ exe: file, node: true }); } catch { /* not this one */ }
   }
-  return (runner = { exe: process.execPath, node: false });
+  return keep({ exe: process.execPath, node: false });
 }
 
 // npm run check and the unit tests in a task's worktree.
