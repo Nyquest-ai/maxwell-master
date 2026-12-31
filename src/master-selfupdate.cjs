@@ -19,6 +19,10 @@ const childProcess = require('node:child_process');
 const { EDITIONS } = require('./edition.cjs');
 
 const MAX_ZIP = 512 * 1024 * 1024;
+// Inside Electron, fs treats an .asar file as a folder: lstat says it is no file, and reading
+// inside one keeps the archive open, so Windows can't remove the folder afterwards (EPERM).
+// The staged package holds resources\app.asar, so staging uses Electron's plain fs.
+const ofs = (() => { try { return require('original-fs'); } catch { return fs; } })();
 const NAME = EDITIONS.master.name;
 
 function installDir(env = process.env) {
@@ -71,26 +75,44 @@ function extract(zip, dest) {
   return new Promise((resolve, reject) => childProcess.execFile(tar, ['-xf', zip, '-C', dest], { windowsHide: true, timeout: 10 * 60_000 },
     error => (error ? reject(Error('The package could not be unpacked (' + (error.code ?? error.signal) + ').')) : resolve())));
 }
-// Electron reads files inside app.asar with fs.
-const manifest = dir => JSON.parse(fs.readFileSync(path.join(dir, 'resources', 'app.asar', 'package.json'), 'utf8'));
+// One file from an .asar archive, read with plain fs and closed again. The format: a size
+// pickle (8 bytes: payload size 4, header size), then the header pickle (payload size, string
+// length, JSON), then the files, each at 8 + header size + its offset.
+function asarFile(archive, name, limit = 1024 * 1024) {
+  const fd = ofs.openSync(archive, 'r');
+  try {
+    const read = (length, position) => { const b = Buffer.alloc(length); if (ofs.readSync(fd, b, 0, length, position) !== length) throw Error('The package’s app.asar is damaged.'); return b; };
+    const size = read(8, 0).readUInt32LE(4);
+    if (size < 8 || size > 64 * 1024 * 1024) throw Error('The package’s app.asar is damaged.');
+    const head = read(size, 8), length = head.readInt32LE(4);
+    if (length < 2 || length > size - 8) throw Error('The package’s app.asar is damaged.');
+    const entry = JSON.parse(head.toString('utf8', 8, 8 + length)).files?.[name];
+    if (!entry || entry.unpacked || !(entry.size >= 0 && entry.size <= limit)) throw Error('The package’s app.asar has no ' + name + '.');
+    return read(entry.size, 8 + size + Number(entry.offset));
+  } finally { ofs.closeSync(fd); }
+}
+const manifest = dir => JSON.parse(asarFile(path.join(dir, 'resources', 'app.asar'), 'package.json').toString('utf8'));
 
 // Unpack beside the install and check it: one "Maxwell Master" folder holding a Master
 // build of exactly this preview. Returns that folder.
 async function stage(zip, { installDir: dir, label, unpack = extract, read = manifest }) {
   const next = dir + '.update';
-  fs.rmSync(next, { recursive: true, force: true });
-  fs.mkdirSync(next, { recursive: true });
+  ofs.rmSync(next, { recursive: true, force: true });
+  ofs.mkdirSync(next, { recursive: true });
   try {
     await unpack(zip, next);
-    const top = fs.readdirSync(next);
+    const top = ofs.readdirSync(next);
     if (top.length !== 1 || top[0] !== NAME) throw Error('The package does not hold a single ' + NAME + ' folder.');
     const staged = path.join(next, NAME);
-    for (const f of ['Maxwell.exe', path.join('resources', 'app.asar')]) if (!fs.lstatSync(path.join(staged, f), { throwIfNoEntry: false })?.isFile()) throw Error('The package has no ' + f + '.');
+    for (const f of ['Maxwell.exe', path.join('resources', 'app.asar')]) if (!ofs.lstatSync(path.join(staged, f), { throwIfNoEntry: false })?.isFile()) throw Error('The package has no ' + f + '.');
     const m = read(staged);
     if (m?.maxwellEdition !== 'master') throw Error('The package is not a Maxwell Master build.');
     if (m.maxwellLabel !== label) throw Error('The package is ' + (m.maxwellLabel || m.version) + ', not ' + label + '.');
     return staged;
-  } catch (e) { fs.rmSync(next, { recursive: true, force: true }); throw e; }
+  } catch (e) {
+    try { ofs.rmSync(next, { recursive: true, force: true }); } catch { /* The next try removes it; the error that matters is e. */ }
+    throw e;
+  }
 }
 
 async function prepare(update, { installDir: dir, fetchImpl, tempDir, unpack, read } = {}) {
@@ -204,4 +226,4 @@ function startAuto({ engine, host, app, win, exe = process.execPath, env = proce
   };
 }
 
-module.exports = { installDir, installed, download, stage, prepare, swapScript, launchSwap, result, startAuto, MAX_ZIP };
+module.exports = { installDir, installed, download, stage, prepare, asarFile, swapScript, launchSwap, result, startAuto, MAX_ZIP };
