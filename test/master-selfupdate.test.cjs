@@ -227,3 +227,36 @@ test('engine: prepares a newer preview once, reports the result after reopening 
   assert.equal(started, 1);
   assert.deepEqual(e.state.updateFailures, { label: '1.1.0-rc.4', count: 1 });
 });
+
+// A program from the install that outlives Master: a copy of node named Maxwell.exe, like the
+// tool bridge an assistant's CLI keeps open (helper) or a Master window (app).
+function linger(dir, helper) {
+  const exe = path.join(dir, 'Maxwell.exe');
+  fs.copyFileSync(process.execPath, exe);
+  const args = ['-e', 'setInterval(() => {}, 1000)', ...(helper ? [path.join(dir, 'resources', 'app.asar', 'src', 'tool-bridge.cjs')] : [])];
+  const child = require('node:child_process').spawn(exe, args, { stdio: 'ignore', windowsHide: true });
+  return child;
+}
+
+test('the waiter stops helpers the install left open, but never a Master window', { skip: process.platform !== 'win32' }, async t => {
+  const root = temp(), dir = path.join(root, 'Maxwell Master'), staged = path.join(dir + '.update', 'Maxwell Master'), log = path.join(root, 'update.log');
+  fs.mkdirSync(dir); fs.mkdirSync(staged, { recursive: true }); fs.writeFileSync(path.join(staged, 'Maxwell.exe'), 'new');
+  const helper = linger(dir, true);
+  t.after(() => helper.kill());
+  await new Promise(r => setTimeout(r, 500));
+  runScript(su.swapScript({ staged, installDir: dir, exe: path.join(dir, 'Maxwell.exe'), log, reopen: false, pid: gone(), grace: 1, total: 15 }));
+  assert.match(fs.readFileSync(log, 'utf8'), /stopping helpers left open: Maxwell\.exe \d+[\s\S]*installed the new copy/);
+  assert.equal(fs.readFileSync(path.join(dir, 'Maxwell.exe'), 'utf8'), 'new');
+
+  // A Master window from the install: left alone, and nothing changes.
+  const root2 = temp(), dir2 = path.join(root2, 'Maxwell Master'), staged2 = path.join(dir2 + '.update', 'Maxwell Master'), log2 = path.join(root2, 'update.log');
+  fs.mkdirSync(dir2); fs.mkdirSync(staged2, { recursive: true }); fs.writeFileSync(path.join(staged2, 'Maxwell.exe'), 'new');
+  const app = linger(dir2, false);
+  t.after(() => app.kill());
+  await new Promise(r => setTimeout(r, 500));
+  runScript(su.swapScript({ staged: staged2, installDir: dir2, exe: path.join(dir2, 'Maxwell.exe'), log: log2, reopen: false, pid: gone(), grace: 1, total: 3 }));
+  assert.match(fs.readFileSync(log2, 'utf8'), /still open after 3 seconds: Maxwell\.exe \d+/);
+  assert.doesNotMatch(fs.readFileSync(log2, 'utf8'), /stopping helpers/);
+  assert.equal(app.exitCode, null, 'the Master window still runs');
+  assert.ok(fs.existsSync(staged2), 'the staged copy waits for another time');
+});
