@@ -59,6 +59,15 @@ async function smoke() {
   assert.equal(await run('state.edition'), 'master');
   // Named in the taskbar before the Master tab is ever opened.
   await until('document.title==="Maxwell Master"');
+  // Always black, whatever the theme, with its name and the preview it runs at the top left.
+  await until('document.body.classList.contains("masterEdition")');
+  assert.equal(await run('getComputedStyle(document.body).getPropertyValue("--bg").trim()'), '#0b0b0b');
+  assert.equal(await run('document.querySelector(".brand .wordmark b").textContent'), 'Maxwell Master');
+  const pkg = require(path.join(src, '..', 'package.json'));
+  assert.equal(await run('document.querySelector("#appVersion").textContent'), 'v' + (pkg.maxwellLabel || pkg.version));
+  assert.equal(await run('!!document.querySelector("#foot [data-do=themes]")'), false);
+  await shot('master-look');
+  console.log('PASS · Master is black and shows its name and version');
   await click('panelTab', 'master');
   await until('document.querySelector("#inspector .master")');
   assert.match(await run('document.querySelector("#inspector .masterNotice").textContent'), /spends tokens[\s\S]*Use Maxwell for everyday work/);

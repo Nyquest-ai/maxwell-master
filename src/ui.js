@@ -315,7 +315,7 @@ function sidebar() {
     btn('extensions','box','Plugins &amp; MCP <kbd>Ctrl Shift M</kbd>')+
     btn('sites','globe','Browser <kbd>Ctrl Shift B</kbd>')+btn('connect','plug','Connections')+btn('import','import','Import chat')+'</div>';
   chatHistory();
-  $('#foot').innerHTML=btn('themes','theme','Themes <small>'+gambitThemes[state.prefs.theme][0]+'</small>')+btn('prefs','settings','Settings')+
+  $('#foot').innerHTML=(state.edition==='master'?'':btn('themes','theme','Themes <small>'+gambitThemes[state.prefs.theme][0]+'</small>'))+btn('prefs','settings','Settings')+
     '<div class="secure">'+icon('lock',14)+' Encrypted on this PC</div>';
 }
 // The version under the name, and an Update pill when a newer Maxwell is out (0.92).
@@ -326,7 +326,11 @@ function updatePill(){
 }
 function topbar() {
   const v=$('#appVersion');
-  if(v){v.textContent='v'+state.version;v.title='Maxwell '+state.version+' · Updates';v.setAttribute('aria-label','Maxwell version '+state.version+'. Open Updates');}
+  // Maxwell Master shows its name and the exact preview it runs, such as v1.1.0-rc.2.
+  const master=state.edition==='master', name=master?'Maxwell Master':'Maxwell', shown=master?state.versionLabel||state.version:state.version;
+  const word=$('.brand .wordmark b');
+  if(word&&word.textContent!==name)word.textContent=name;
+  if(v){v.textContent='v'+shown;v.title=name+' '+shown+(master?'':' · Updates');v.setAttribute('aria-label',name+' version '+shown+(master?'':'. Open Updates'));v.disabled=master;}
   $('#thread-title').innerHTML=mini('side','panel','Toggle history')+btn('menu','', '<b class="ell">'+esc(state.chat.title)+'</b>'+icon('down',14),'title','Chat actions');
   $('#win').innerHTML=updatePill()+mini('guide','info','How handoffs work')+mini('inspect','inspect','Toggle assistant panel')+'<span class="sep"></span>'+mini('minimize','small','Minimize')+mini('maximize','max','Maximize or restore')+mini('close','close',state.prefs?.closeToTray!==false?'Close · Maxwell keeps running in the notification area (Ctrl + Q quits)':'Close Maxwell');
 }
@@ -1180,7 +1184,7 @@ function updateFailText(code){
 function preferences() {
   const p=state.prefs, capValue=p.contextCap||64000;
   // Other settings pages sit in a row at the top (0.75): five footer buttons did not fit.
-  modal('Settings',`<p class="maxwellHome">Maxwell folder: <b>${esc(state.maxwellRoot||'Documents\\Maxwell')}</b>. Projects and chats without a project work here, and <b>MAXWELL.md</b> in it is shared context every assistant gets at the start of a conversation. ${btn('maxwellFolder','folder','Open folder','link')} ${btn('instructions','note','Edit MAXWELL.md','link','Edit it in Maxwell, beside the project instruction files','MAXWELL.md')} ${state.shared?.status==='pending'?btn('sharedReview','eye','Review the changed MAXWELL.md','link'):state.shared?.status==='approved'?'<small>In use.</small>':state.shared?.status==='declined'?btn('sharedReview','eye','Kept off · review','link'):''}</p><div class="settingsPages">${btn('updates','','Updates','outline')+btn('telegram','','Telegram','outline')+btn('liveChecks','','Live checks','outline')+btn('gather','','Bring in','outline','Bring everything into Maxwell')+btn('diagnostics','','Diagnostics','outline')}</div><div class="fields"><label>Appearance<select id="theme">${Object.keys(gambitThemes).map(t=>'<option '+(p.theme===t?'selected':'')+' value="'+t+'">'+gambitThemes[t][0]+'</option>').join('')}</select></label>
+  modal('Settings',`<p class="maxwellHome">Maxwell folder: <b>${esc(state.maxwellRoot||'Documents\\Maxwell')}</b>. Projects and chats without a project work here, and <b>MAXWELL.md</b> in it is shared context every assistant gets at the start of a conversation. ${btn('maxwellFolder','folder','Open folder','link')} ${btn('instructions','note','Edit MAXWELL.md','link','Edit it in Maxwell, beside the project instruction files','MAXWELL.md')} ${state.shared?.status==='pending'?btn('sharedReview','eye','Review the changed MAXWELL.md','link'):state.shared?.status==='approved'?'<small>In use.</small>':state.shared?.status==='declined'?btn('sharedReview','eye','Kept off · review','link'):''}</p><div class="settingsPages">${btn('updates','','Updates','outline')+btn('telegram','','Telegram','outline')+btn('liveChecks','','Live checks','outline')+btn('gather','','Bring in','outline','Bring everything into Maxwell')+btn('diagnostics','','Diagnostics','outline')}</div><div class="fields"><label>Appearance<select id="theme"${state.edition==='master'?' disabled title="Maxwell Master is always black"':''}>${Object.keys(gambitThemes).map(t=>'<option '+(p.theme===t?'selected':'')+' value="'+t+'">'+gambitThemes[t][0]+'</option>').join('')}</select></label>
     <label>Handoff context limit<select id="contextCap">
       <option value="64000" ${capValue===64000?'selected':''}>Standard · 64,000 characters (~16k tokens)</option>
       <option value="128000" ${capValue===128000?'selected':''}>Extended · 128,000 characters (~32k tokens)</option>
