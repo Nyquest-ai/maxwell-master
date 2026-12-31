@@ -17,6 +17,8 @@ const learn = require('./master-learn.cjs');
 const { git } = require('./checkpoints.cjs');
 
 const MINUTE = 60_000;
+// The installed copy updates itself; a source checkout or any other folder doesn't.
+const copyKind = () => (require('./updater.cjs').copyKind() === 'source' ? 'source' : require('./master-selfupdate.cjs').installed() ? 'installed' : 'portable');
 const DEFAULTS = Object.freeze({
   repo: '', worker: 'claude', reviewer: 'codex', models: { claude: '', codex: '' },
   budget: { ...policy.DEFAULT_BUDGET }, taskMinutes: 45,
@@ -158,7 +160,7 @@ class MasterEngine {
       learned: Object.entries(st.kinds).map(([kind, s]) => ({ kind, tries: s.tries, rate: Math.round(learn.rate(s) * 100), cost: Math.round(s.cost * 100) / 100 })),
       assistants: Object.entries(st.assistants).map(([id, kinds]) => ({ id, tries: Object.values(kinds).reduce((n, s) => n + s.tries, 0),
         rate: Math.round(learn.rate(Object.values(kinds).reduce((a, s) => ({ good: a.good + s.good, bad: a.bad + s.bad }), { good: 0, bad: 0 })) * 100) })),
-      digest: this.state.digest, update: this.state.update || null, staged: this.readyUpdate()?.label || '', selfUpdates: !!this.selfUpdates, label: require('../package.json').maxwellLabel || require('../package.json').version
+      digest: this.state.digest, update: this.state.update || null, staged: this.readyUpdate()?.label || '', selfUpdates: !!this.selfUpdates, copy: copyKind(), copyFolder: path.dirname(process.execPath), label: require('../package.json').maxwellLabel || require('../package.json').version
     };
   }
 
@@ -442,7 +444,7 @@ class MasterEngine {
       case 'masterPause': return this.pause();
       case 'masterStop': return this.stop();
       case 'masterSettings': {
-        check(!this.loop, 'Pause Master before changing its settings.');
+        check(!this.loop || Object.keys(data).every(k => k === 'autoUpdate'), 'Pause Master before changing its settings.');
         this.settings = checkSettings(data, this.settings);
         writeJson(this.files.settings, this.settings);
         this.log('settings', {});
