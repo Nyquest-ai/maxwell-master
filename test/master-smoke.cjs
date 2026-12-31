@@ -68,6 +68,17 @@ async function smoke() {
   assert.equal(await run('!!document.querySelector("#foot [data-do=themes]")'), false);
   await shot('master-look');
   console.log('PASS · Master is black and shows its name and version');
+  // Its Updates page is Master's own: the preview it runs, which copy this is, never Maxwell's Setup.
+  await click('updates');
+  await until('document.querySelector("dialog[open]")?.textContent.includes("Maxwell Master version")');
+  const page = await run('document.querySelector("dialog[open]").textContent');
+  assert.match(page, /runs from source, so it doesn’t update itself/);
+  assert.doesNotMatch(page, /Setup/);
+  await click('masterUpdatesCheck');
+  await until('document.querySelector("dialog[open]")?.textContent.includes("9.9.9-rc.1 is available")');
+  await shot('master-updates');
+  await click('dismiss');
+  console.log('PASS · Updates shows Master’s own previews');
   await click('panelTab', 'master');
   await until('document.querySelector("#inspector .master")');
   assert.match(await run('document.querySelector("#inspector .masterNotice").textContent'), /spends tokens[\s\S]*Use Maxwell for everyday work/);

@@ -330,7 +330,7 @@ function topbar() {
   const master=state.edition==='master', name=master?'Maxwell Master':'Maxwell', shown=master?state.versionLabel||state.version:state.version;
   const word=$('.brand .wordmark b');
   if(word&&word.textContent!==name)word.textContent=name;
-  if(v){v.textContent='v'+shown;v.title=name+' '+shown+(master?'':' · Updates');v.setAttribute('aria-label',name+' version '+shown+(master?'':'. Open Updates'));v.disabled=master;}
+  if(v){v.textContent='v'+shown;v.title=name+' '+shown+' · Updates';v.setAttribute('aria-label',name+' version '+shown+'. Open Updates');}
   $('#thread-title').innerHTML=mini('side','panel','Toggle history')+btn('menu','', '<b class="ell">'+esc(state.chat.title)+'</b>'+icon('down',14),'title','Chat actions');
   $('#win').innerHTML=updatePill()+mini('guide','info','How handoffs work')+mini('inspect','inspect','Toggle assistant panel')+'<span class="sep"></span>'+mini('minimize','small','Minimize')+mini('maximize','max','Maximize or restore')+mini('close','close',state.prefs?.closeToTray!==false?'Close · Maxwell keeps running in the notification area (Ctrl + Q quits)':'Close Maxwell');
 }
@@ -1079,6 +1079,7 @@ async function preview(ready=false,contextOnly=false) {
 // Updates: a GitHub Release or a folder. The main process keeps download addresses and the token.
 let updateInfo=null;
 async function updates(refresh=true){
+  if(state.edition==='master')return masterUpdates();
   if(refresh)updateInfo=await call('updateView');
   const u=updateInfo,f=u.found,github=u.source==='github';
   const result=f?(f.newer?'<div class="notice"><b>'+esc(f.title||'Maxwell '+f.version)+' is available.</b> You have '+esc(u.current)+'.</div>'+
@@ -1109,6 +1110,23 @@ async function updates(refresh=true){
     btn('updateCheck','sync','Check now','outline')+
     (newer?btn('updateNow','up',linux?'Download update':installed?'Update now':'Download and open Setup','primary'):btn('dismiss','','Done','primary')),true);
   $('#updSource').onchange=e=>{$('#updGithub').hidden=e.target.value!=='github';$('#updFolder').hidden=e.target.value==='github';};
+}
+// Maxwell Master's Updates: its own previews from Master's repository, never Maxwell's Setup.
+async function masterUpdates(op){
+  if(op==='masterUpdatesCheck'){say('Checking for a new Master preview…');await call('masterUpdate');}
+  if(op==='masterUpdatesAuto'){await call('masterSettings',{autoUpdate:$('#mAutoUpdate').checked});say('Update setting saved');}
+  const m=await call('masterView'),installed=m.copy==='installed';
+  const copy=installed?'<div class="notice">This is the installed Maxwell Master, in your Programs folder. It checks for new previews every hour, downloads and checks them, and installs them itself when Master is idle or when you quit.</div>'
+    :m.copy==='source'?'<div class="notice">This Maxwell Master runs from source, so it doesn’t update itself.</div>'
+    :'<div class="notice"><b>This Maxwell Master runs from '+esc(m.copyFolder||'a folder')+', not from the installed copy, so it doesn’t update itself.</b> Quit it (Ctrl + Q) and open Maxwell Master from the Start menu. Chats and settings are shared between them.</div>';
+  const status=m.staged?'<div class="notice"><b>Maxwell Master '+esc(m.staged)+' is downloaded and checked.</b> '+(installed?'It installs when Master is idle or when you quit, or now with Restart now.':'')+'</div>'
+    :m.update?'<div class="notice"><b>Maxwell Master '+esc(m.update.label)+' is available.</b> '+(installed&&m.settings.autoUpdate!==false&&m.update.windows?'Master is downloading it.':m.update.url?btn('openExternal','external','Open the release','link','',m.update.url):'')+'</div>'
+    :op==='masterUpdatesCheck'?'<div class="notice">You have the newest Master preview.</div>':'';
+  modal('Updates',`<div class="fields"><p>Maxwell Master version: <b>${esc(m.label)}</b></p>${copy}${status}
+    <label class="toggle"><input id="mAutoUpdate" type="checkbox" ${m.settings.autoUpdate!==false?'checked':''} ${installed?'':'disabled'}> Update Maxwell Master itself: check every hour, download new previews and install them when Master is idle</label>
+    <p>Previews come from Maxwell Master’s own GitHub releases. Master installs one only after its download matches the release checksum, and puts the old copy back if the new one can’t go in.</p></div>`,
+    btn('masterUpdatesCheck','sync','Check now','outline')+(m.staged&&installed?btn('masterUpdateInstall','up','Restart now','primary','Close Master, install '+m.staged+' and open it again'):btn('dismiss','','Done','primary')),true);
+  $('#mAutoUpdate').onchange=()=>act('masterUpdatesAuto').catch(e=>say(e.message));
 }
 // Summarize the earlier turns of a long chat with its own assistant.
 async function compactChat(uuid){
@@ -1493,7 +1511,7 @@ async function act(op,arg='') {
   // Choosing another assistant while this chat replies opens a new chat on it (see 'switch').
   const waits=['optionToggle','folder','setFolder','clearFolder','chatFolderAdd','chatFolderRemove','edits','saveAccess','saveAgentOptions','runCodexReview','sendClaudeCloud','choose','remove','delete','compactChat','compactClear',
     'diffRevert','diffCommit','manual','readerBuild','retryContext','chatOnly','checkFix','pickModel','pickEffort'];
-  const appWide=['palette','paletteGo','prefs','savePrefs','themes','saveTheme','sampleTheme','updates','updateCheck','updateSave','updateDownload','updateFolder','updateInstall','updateNow','updatePill','whatsNew',
+  const appWide=['palette','paletteGo','prefs','savePrefs','themes','saveTheme','sampleTheme','updates','masterUpdatesCheck','masterUpdatesAuto','updateCheck','updateSave','updateDownload','updateFolder','updateInstall','updateNow','updatePill','whatsNew',
     'dismissUpdated','telegram','telegramFind','telegramPick','telegramTest','telegramSave','inbox','inboxRead','board','boardOpen','boardAllow','boardDecline','boardStop','boardBranch','boardSteer','boardSteerSend','masterOpen','masterTab','masterStart','masterPause','masterStop','masterRepo','masterIntake','masterItem','masterRelease','masterApprove','masterDigest','masterUpdate','masterUpdateInstall','masterSave','ownFiles','ownFileKind','ownFileOpen','ownFileAdd','ownFileCreate','ownFileSave','ownFileDelete','ownFileEditor','ownFileShow','ownFileFolder','instructions','instructionTab','instructionCopy','instructionDraft','instructionSave','usage','spending','spendSave',
     'diagnostics','copyDiagnostics','clearDiagnostics','oldProfileRemove','oldProfileRemoveNow','liveChecks','liveCheck','liveChecksCopy','liveCheckRun','liveChecksAll','gather','gatherScan','gatherGo','gatherImports','gatherShortcuts','gatherShortcutsNow','gatherRestore','gatherCleanAll','gatherCleanNone','gatherClean','gatherCleanBack','gatherCleanupNow','panelTab','panelSort','panelFold','panelPick','panelPickOne','panelPickGroup','panelPickAll','panelPickNone','panelDelete','panelDeleteNow','panelArchive','showChats','maxwellFolder','maxwellShared','sharedReview','sharedUse','sharedOff','guide','schedules','scheduleNew','scheduleEdit','scheduleSave','scheduleOpen','scheduleDelete',
     'scheduleDeleteConfirm','copyReply','search','match','chatList','menu','export','connect','previewOpen','previewReload','previewShot','voice','voiceModelRemove','ocrLanguagesRemove','memory','rememberReply','saveMemory','knowledge','prompts','promptNew','promptEdit','promptSave','promptDelete','promptFrom','promptUse','archiveChat','unarchiveChat','find','zoomIn','zoomOut','zoomReset','keepChat','shortcuts','abShow','abGo','abBack','abReload','abPause','abAllow','abClose','abTake','abComment','abCommentCancel','abCommentSend','bookmarkTurn','tags','tagAdd','tagsSave','exportHtml','exportPdf'];
@@ -1810,6 +1828,7 @@ async function act(op,arg='') {
     case 'detach':return change('detach',{uuid:arg});
     case 'diffOpen':return openDiff(arg);
     case 'updates':return updates();
+    case 'masterUpdatesCheck':case 'masterUpdatesAuto':return masterUpdates(op);
     case 'dismissUpdated':return change('dismissUpdated');
     case 'whatsNew':return modal('What’s new in Maxwell '+esc(state.updated.version),'<ul class="whatsnew">'+state.updated.items.map(i=>'<li>'+esc(i)+'</li>').join('')+'</ul>',
       btn('dismissUpdated','check','Got it','primary'));
