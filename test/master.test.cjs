@@ -237,5 +237,5 @@ test('a protected change waits for a maintainer instead of merging, and a task o
   const { steps: s2 } = fakeSteps({ work: async () => ({ ok: true, change: {}, cost: 9 }) });
   const r2 = await runCycle({ backlog: b2, steps: s2, dryRun: false });
   assert.equal(r2.state, 'parked');
-  assert.match(r2.reason, /\$4 limit/);
+  assert.match(r2.reason, /\$4 usage limit/);
 });

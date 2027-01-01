@@ -17,14 +17,32 @@ const CLAUDE_COMMANDS = ['Bash(npm run check)', 'Bash(npm test)', 'Bash(npm test
 // tokens: input, cached input, output) keep its runs inside the budget's reach.
 const CODEX_FALLBACK = [1.25, 0.125, 10];
 
-function args(id, { write, model }) {
+// Model and effort reach the command line only in these shapes.
+const MODEL = /^[\w.:/-]{1,80}$/, EFFORT = /^[a-z]{2,12}$/;
+function args(id, { write, model, effort }) {
+  model = MODEL.test(model || '') ? model : '';
+  effort = EFFORT.test(effort || '') ? effort : '';
   if (id === 'claude') return ['--print', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--restricted',
     '--strict-mcp-config', '--disable-slash-commands', '--tools', write ? 'Read,Glob,Grep,Edit,Write,Bash' : 'Read,Glob,Grep',
-    '--permission-mode', write ? 'acceptEdits' : 'dontAsk', ...(model ? ['--model', model] : []),
+    '--permission-mode', write ? 'acceptEdits' : 'dontAsk', ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []),
     ...(write ? ['--allowedTools', ...CLAUDE_COMMANDS] : [])];
+  // --ignore-user-config keeps Codex's sandbox and approvals Master's own, so the model and
+  // effort from your config.toml are passed here instead (codexDefaults).
   if (id === 'codex') return ['-a', 'never', 'exec', '--json', '--ephemeral', '--ignore-user-config', ...cli.codexWindowsSandbox(), '--skip-git-repo-check',
-    '--color', 'never', '--sandbox', write ? 'workspace-write' : 'read-only', ...(model ? ['-m', model] : []), '-'];
+    '--color', 'never', '--sandbox', write ? 'workspace-write' : 'read-only', ...(model ? ['-m', model] : []),
+    ...(effort ? ['-c', 'model_reasoning_effort=' + JSON.stringify(effort)] : []), '-'];
   throw Error('Master runs Claude Code or Codex.');
+}
+
+// The model and effort you chose for Codex itself: the top-level model and
+// model_reasoning_effort in $CODEX_HOME/config.toml (~/.codex). Only those two keys are read.
+function codexDefaults({ env = process.env, home = require('node:os').homedir(), read = f => require('node:fs').readFileSync(f, 'utf8') } = {}) {
+  let text = '';
+  try { text = read(require('node:path').join(env.CODEX_HOME || require('node:path').join(home, '.codex'), 'config.toml')); } catch { return { model: '', effort: '' }; }
+  const top = text.split(/^\s*\[/m)[0];
+  const key = k => (new RegExp('^\\s*' + k + '\\s*=\\s*["\']([^"\'\\n]*)["\']', 'm').exec(top) || [])[1] || '';
+  const model = key('model'), effort = key('model_reasoning_effort');
+  return { model: MODEL.test(model) ? model : '', effort: EFFORT.test(effort) ? effort : '' };
 }
 
 // Reads one CLI's JSON lines. Returns a parser with push(line) → progressed, and result().
@@ -56,11 +74,11 @@ function reader(id, model) {
   };
 }
 
-async function run(id, { cwd, prompt, write, model, signal, minutes = 45, execute = cli.execute }) {
+async function run(id, { cwd, prompt, write, model, effort, signal, minutes = 45, execute = cli.execute }) {
   const parse = reader(id, model);
   let rest = '';
   const out = await execute({
-    id, cwd, signal, args: args(id, { write, model }), input: prompt,
+    id, cwd, signal, args: args(id, { write, model, effort }), input: prompt,
     timeout: 10 * 60_000, idle: true, maxDuration: minutes * 60_000,
     onChunk(chunk) {
       const parts = (rest + chunk).split('\n');
@@ -79,8 +97,8 @@ async function run(id, { cwd, prompt, write, model, signal, minutes = 45, execut
 }
 
 // The worker: change the worktree as the brief asks. ok means it finished without error.
-async function work(id, { cwd, brief, model, signal, minutes, execute }) {
-  const r = await run(id, { cwd, prompt: brief, write: true, model, signal, minutes, execute });
+async function work(id, { cwd, brief, model, effort, signal, minutes, execute }) {
+  const r = await run(id, { cwd, prompt: brief, write: true, model, effort, signal, minutes, execute });
   return { ok: !r.error, summary: r.error ? id + ': ' + r.error : r.text, cost: r.cost, tools: r.tools };
 }
 
@@ -104,8 +122,8 @@ function verdict(text) {
   const approved = last[1].toUpperCase() === 'APPROVE';
   return { approved, findings: approved ? '' : (t.slice(last.index + last[0].length).trim() || t.slice(0, last.index).trim().slice(-3000)) };
 }
-async function review(id, { cwd, item, diff, model, signal, minutes = 20, execute }) {
-  const r = await run(id, { cwd, prompt: reviewPrompt(item, diff), write: false, model, signal, minutes, execute });
+async function review(id, { cwd, item, diff, model, effort, signal, minutes = 20, execute }) {
+  const r = await run(id, { cwd, prompt: reviewPrompt(item, diff), write: false, model, effort, signal, minutes, execute });
   if (r.error) return { approved: false, findings: 'The review did not finish: ' + r.error, cost: r.cost };
   return { ...verdict(r.text), cost: r.cost };
 }
@@ -113,4 +131,4 @@ async function review(id, { cwd, item, diff, model, signal, minutes = 20, execut
 // The reviewer is the other assistant when both are set up, so no one reviews their own work.
 const reviewerFor = (worker, chosen) => chosen && chosen !== worker ? chosen : WORKERS.find(w => w !== worker);
 
-module.exports = { WORKERS, CLAUDE_COMMANDS, args, reader, run, work, review, reviewPrompt, verdict, reviewerFor };
+module.exports = { WORKERS, CLAUDE_COMMANDS, args, reader, run, work, review, reviewPrompt, verdict, reviewerFor, codexDefaults };

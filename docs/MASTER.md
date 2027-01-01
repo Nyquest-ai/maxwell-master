@@ -50,6 +50,11 @@ effect (git, GitHub, assistants, spending) goes through one place that the polic
    worktree only). Per-task token and time limits. Worktrees live in `.maxwell-master-tasks`
    beside the clone, never in Master's profile: Maxwell's tests refuse app-settings folders
    such as `%APPDATA%`. Start needs the clone's dependencies installed (`npm ci`).
+   Both CLIs run on your own sign-ins (a Claude or ChatGPT subscription is not billed per
+   token). Each has a model and effort in Settings, from the chat pickers' lists; left at
+   default, Codex uses the `model` and `model_reasoning_effort` from its own `config.toml`
+   (the rest of that file stays ignored, so Master's sandbox holds) and Claude Code its
+   account default. The dollar limits are estimates at API prices, 0 meaning none.
 4. **Verify.** `npm run verify` in the worktree; on success the branch is pushed and the
    release workflow's dry run tests Windows, Linux and both Macs.
 5. **Review.** A different assistant reviews the diff against the item and the policy, and

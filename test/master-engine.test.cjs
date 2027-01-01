@@ -403,7 +403,7 @@ test('engine: a protected change becomes a pull request, budgets pause the loop 
   e2.backlog.add({ kind: 'bug', ref: 'x', title: 'X', state: 'ready' });
   await e2.start(); await e2.loop;
   assert.equal(e2.state.status, 'paused');
-  assert.match(e2.state.reason, /Today’s budget/);
+  assert.match(e2.state.reason, /Today’s usage limit/);
   assert.ok(c2.some(c => c[0] === 'telegram' && /paused/.test(c[1])));
   assert.ok(!c2.some(c => c[0] === 'work'));
 
@@ -502,4 +502,58 @@ test('preview updates come from Master’s own repository, which is not Maxwell�
   let asked = '';
   await update.check({ current: '1.1.0', fetchImpl: async url => { asked = url; return { ok: true, json: async () => [] }; } });
   assert.equal(asked, 'https://api.github.com/repos/Nyquest-ai/maxwell-master/releases?per_page=30');
+});
+
+test('assistants: the chosen model and effort reach each CLI; Codex reads only its own model and effort from config.toml', () => {
+  const claude = agents.args('claude', { write: true, model: 'opus', effort: 'high' });
+  assert.deepEqual(claude.slice(claude.indexOf('--model'), claude.indexOf('--model') + 4), ['--model', 'opus', '--effort', 'high']);
+  const codex = agents.args('codex', { write: false, model: 'gpt-6.3-astra', effort: 'ultra' });
+  assert.ok(codex.includes('--ignore-user-config'), 'Codex’s own sandbox settings stay ignored');
+  assert.deepEqual(codex.slice(codex.indexOf('-m'), codex.indexOf('-m') + 4), ['-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="ultra"']);
+  assert.equal(codex[codex.length - 1], '-');
+  // Anything else never reaches the command line.
+  const odd = agents.args('codex', { write: false, model: 'x; rm -rf /', effort: 'high"; evil' }).join(' ');
+  assert.doesNotMatch(odd, /rm -rf|evil|-m |model_reasoning/);
+  const toml = 'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "ultra"\napproval_policy = "never"\n[profiles.fast]\nmodel = "gpt-5.6-luna"\n';
+  const seen = [];
+  assert.deepEqual(agents.codexDefaults({ env: { CODEX_HOME: 'C:\\codex' }, read: f => { seen.push(f); return toml; } }), { model: 'gpt-6.3-astra', effort: 'ultra' });
+  assert.deepEqual(seen, [path.join('C:\\codex', 'config.toml')]);
+  assert.deepEqual(agents.codexDefaults({ env: {}, home: 'h', read: () => '[profiles.x]\nmodel = "y"\n' }), { model: '', effort: '' });
+  assert.deepEqual(agents.codexDefaults({ env: {}, home: 'h', read: () => { throw Error('none'); } }), { model: '', effort: '' });
+});
+
+test('engine: work and review run with the chosen model and effort, say so, and keep the worker when switching is off', async t => {
+  const { e, dir, deps, calls } = engine(t);
+  const runs = [];
+  deps.agents.work = async (id, o) => { calls.push(['work', id]); runs.push(['work', id, o.model, o.effort]); return { ok: true, summary: 'Did it', cost: 0.5 }; };
+  deps.agents.review = async (id, o) => { runs.push(['review', id, o.model, o.effort]); return { approved: true, cost: 0.1 }; };
+  e.deps.codexDefaults = () => ({ model: 'gpt-6.3-astra', effort: 'ultra' });
+  e.settings = checkSettings({ repo: dir, worker: 'codex', reviewer: 'claude', adapt: false, models: { claude: 'opus' }, efforts: { claude: 'max' }, ci: { beforeMerge: false, systems: ['windows', 'linux', 'mac-intel'] } }, e.settings);
+  // With switching off, a better record for Claude does not move the work.
+  for (let i = 0; i < 6; i++) e.backlog.add({ kind: 'bug', ref: 'old' + i, title: 'Old ' + i, state: 'merged', assistant: 'claude', tried: 1 });
+  e.backlog.add({ kind: 'bug', ref: 'm', title: 'Fix the palette', state: 'ready' });
+  await e.start(); await e.loop;
+  assert.deepEqual(runs[0], ['work', 'codex', 'gpt-6.3-astra', 'ultra'], 'Codex runs on your Codex settings');
+  assert.deepEqual(runs[1], ['review', 'claude', 'opus', 'max'], 'Claude runs on Master’s settings');
+  const log = e.view().log;
+  assert.match(log.find(l => l.kind === 'work').model, /gpt-6\.3-astra · ultra \(your Codex settings\)/);
+  assert.match(log.find(l => l.kind === 'review').model, /opus · max \(Master settings\)/);
+  const v = e.view();
+  assert.equal(v.using.worker, 'codex'); assert.equal(v.using.reviewer, 'claude'); assert.equal(v.using.adapt, false);
+  assert.deepEqual(v.codexOwn, { model: 'gpt-6.3-astra', effort: 'ultra' });
+  // A Codex model of your own choosing drops config.toml's effort, which may not fit it.
+  e.settings = checkSettings({ models: { codex: 'gpt-5.6-luna' } }, e.settings);
+  assert.deepEqual([e.choice('codex').model, e.choice('codex').effort], ['gpt-5.6-luna', '']);
+  assert.throws(() => checkSettings({ efforts: { claude: 'ultra' } }, e.settings), /effort Claude Code offers/);
+  // The picker lists: Codex's own list, or the suggestions when it does not answer.
+  e.deps.listModels = async id => { if (id === 'codex') throw Error('offline'); return [{ id: '', label: 'x' }, { id: 'opus', label: 'Claude Opus', efforts: ['high', 'max'] }]; };
+  const choices = (await e.command('masterModels', { refresh: true })).choices;
+  assert.deepEqual(choices.claude, [{ id: 'opus', label: 'Claude Opus', efforts: ['high', 'max'] }]);
+  assert.ok(choices.codex.some(m => m.id === 'gpt-6.3-astra' && m.efforts.includes('ultra')));
+});
+
+test('usage limits are estimates at API prices, and 0 means no limit', () => {
+  assert.match(policy.budgetCheck({ today: 20 }).reason, /estimated at API prices/);
+  assert.equal(policy.budgetCheck({ today: 500, task: 50 }, { dailyUsd: 0, perTaskUsd: 0 }).ok, true);
+  assert.equal(policy.budgetCheck({ tasksToday: 12 }, { dailyUsd: 0 }).ok, false, 'the task count still holds');
 });
