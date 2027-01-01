@@ -68,8 +68,8 @@ test('a preview release needs tests on every required system; a stable one also 
 
 test('budgets stop the loop, outside text is fenced, and Master pushes only master/* branches', () => {
   assert.equal(policy.budgetCheck({}).ok, true);
-  assert.match(policy.budgetCheck({ today: 20 }).reason, /Today/);
-  assert.match(policy.budgetCheck({ task: 5 }).reason, /task/);
+  assert.match(policy.budgetCheck({ today: 20 }, { dailyUsd: 20 }).reason, /Today/);
+  assert.match(policy.budgetCheck({ task: 5 }, { perTaskUsd: 4 }).reason, /task/);
   assert.match(policy.budgetCheck({ tasksToday: 12 }).reason, /12 tasks/);
   assert.match(policy.budgetCheck({ failuresInARow: 3 }).reason, /paused/);
   assert.equal(policy.budgetCheck({ today: 20 }, { dailyUsd: 50 }).ok, true);
@@ -171,7 +171,7 @@ test('a dry cycle only chooses and writes the brief; outside text in the brief i
   assert.ok(fs.existsSync(b.file));
   assert.equal((await runCycle({ backlog: new Backlog(), steps: {} })).state, 'idle');
   assert.equal((await runCycle({ backlog: b, steps, stopRequested: () => true })).state, 'stopped');
-  assert.equal((await runCycle({ backlog: b, steps, spent: { today: 99 } })).state, 'paused');
+  assert.equal((await runCycle({ backlog: b, steps, spent: { today: 99 }, budget: { dailyUsd: 20 } })).state, 'paused');
   assert.match(brief({ title: 'T', detail: 'plain', files: ['src/a.cjs'] }), /Start with: src\/a.cjs/);
 });
 
@@ -235,7 +235,7 @@ test('a protected change waits for a maintainer instead of merging, and a task o
 
   const b2 = new Backlog();
   const { steps: s2 } = fakeSteps({ work: async () => ({ ok: true, change: {}, cost: 9 }) });
-  const r2 = await runCycle({ backlog: b2, steps: s2, dryRun: false });
+  const r2 = await runCycle({ backlog: b2, steps: s2, dryRun: false, budget: { perTaskUsd: 4 } });
   assert.equal(r2.state, 'parked');
   assert.match(r2.reason, /\$4 usage limit/);
 });

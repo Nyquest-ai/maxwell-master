@@ -52,7 +52,7 @@ async function runCycle({ backlog, steps = {}, budget, spent = {}, dryRun = true
   log('intake', { added, counts: backlog.counts() });
 
   const allowed = policy.budgetCheck(tally, budget);
-  if (!allowed.ok) { log('paused', { reason: allowed.reason }); return done('paused', { reason: allowed.reason, added }); }
+  if (!allowed.ok) { log('paused', { reason: allowed.reason }); return done('paused', { reason: allowed.reason, added, ...(allowed.wait && { wait: allowed.wait }) }); }
   const next = backlog.next(adjust);
   if (!next) return done('idle', { added });
   const item = backlog.get(next.key);
@@ -68,14 +68,25 @@ async function runCycle({ backlog, steps = {}, budget, spent = {}, dryRun = true
     log('parked', { key: item.key, why });
     return done('parked', { added, item: item.key, reason: why });
   };
+  // A plan limit (rc.9): the item goes back to Ready untouched and counts as neither a task
+  // nor a failure; the loop waits for the reset.
+  const limited = (l, what) => {
+    tally.tasksToday = Math.max(0, tally.tasksToday - 1);
+    if (['verifying', 'reviewing'].includes(item.state)) backlog.move(item.key, 'working', 'Plan limit');
+    backlog.move(item.key, 'ready', 'Waiting for ' + l.assistant + '’s plan limit to reset');
+    const reason = (l.assistant === 'claude' ? 'Claude Code' : l.assistant === 'codex' ? 'Codex' : l.assistant) + ' reached your plan’s usage limit during ' + what + '.';
+    log('limited', { key: item.key, assistant: l.assistant, until: l.until, text: l.text });
+    return done('limited', { added, item: item.key, reason, until: l.until, assistant: l.assistant });
+  };
   let findings = '', work = null;
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     if (stopRequested()) { backlog.move(item.key, item.state === 'working' ? 'ready' : 'parked', 'Stopped'); return done('stopped', { item: item.key }); }
     if (item.state !== 'working') backlog.move(item.key, 'working', findings ? 'Again, with findings' : '');
     try { work = charge(await steps.work(item, { brief: findings ? text + '\n\nA previous attempt was sent back:\n' + findings : text, attempt })); }
     catch (e) { return fail('The assistant run failed: ' + e.message); }
+    if (work?.limited) return limited(work.limited, 'the work');
     if (!work?.ok) return fail(work?.summary || 'The assistant did not finish the task.');
-    const over = policy.budgetCheck(tally, budget);
+    const over = policy.taskCheck(tally, budget);
     if (!over.ok) return fail(over.reason);
 
     backlog.move(item.key, 'verifying');
@@ -84,6 +95,7 @@ async function runCycle({ backlog, steps = {}, budget, spent = {}, dryRun = true
 
     backlog.move(item.key, 'reviewing');
     const review = charge(await steps.review(item, work).catch(e => ({ approved: false, findings: 'The review failed: ' + e.message })));
+    if (review?.limited) return limited(review.limited, 'the review');
     if (!review?.approved) { findings = 'The reviewer asked for changes:\n' + String(review?.findings || '').slice(0, 4000); note('review-failed', attempt, findings); backlog.move(item.key, 'working', 'Review asked for changes'); continue; }
     Object.assign(item, { worker: work.assistant || item.worker, branch: work.branch || item.branch, summary: String(work.summary || '').slice(0, 2000) });
 

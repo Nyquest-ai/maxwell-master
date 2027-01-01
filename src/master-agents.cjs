@@ -74,6 +74,28 @@ function reader(id, model) {
   };
 }
 
+// The plan's own limit (rc.9): Claude's 5-hour or weekly limit, Codex's usage limit. Not the
+// task's fault, so the loop waits for the reset instead of counting a failure. until is when
+// the message says it resets, or null.
+const LIMITED = /usage limit|hit your (?:usage )?limit|(?:5-hour|five.hour|weekly|session|plan|rate) limit|usage_limit_reached|rate_limit_error|too many requests|\b429\b|out of (?:credits|usage)|limit will reset/i;
+function planLimit(text, now = Date.now()) {
+  const t = String(text || '');
+  if (!LIMITED.test(t)) return null;
+  let until = null;
+  const epoch = /\|(\d{10})\b/.exec(t);
+  const rel = /(?:try again|resets?|reset) in\s+(?:(\d+)\s*(?:days?|d)\b)?\s*(?:(\d+)\s*(?:hours?|hrs?|h)\b)?\s*(?:(\d+)\s*(?:minutes?|mins?|m)\b)?/i.exec(t);
+  const clock = /(?:resets?|reset|try again)\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?/i.exec(t);
+  if (epoch) until = Number(epoch[1]) * 1000;
+  else if (rel && (rel[1] || rel[2] || rel[3])) until = now + ((+rel[1] || 0) * 1440 + (+rel[2] || 0) * 60 + (+rel[3] || 0)) * 60_000;
+  else if (clock) {
+    const d = new Date(now);
+    d.setHours((+clock[1] % 12) + (clock[3].toLowerCase() === 'p' ? 12 : 0), +clock[2] || 0, 0, 0);
+    if (d.getTime() <= now) d.setDate(d.getDate() + 1);
+    until = d.getTime();
+  }
+  return { until: Number.isFinite(until) && until > now ? until : null, text: t.replace(/\s+/g, ' ').trim().slice(0, 240) };
+}
+
 async function run(id, { cwd, prompt, write, model, effort, signal, minutes = 45, execute = cli.execute }) {
   const parse = reader(id, model);
   let rest = '';
@@ -99,7 +121,8 @@ async function run(id, { cwd, prompt, write, model, effort, signal, minutes = 45
 // The worker: change the worktree as the brief asks. ok means it finished without error.
 async function work(id, { cwd, brief, model, effort, signal, minutes, execute }) {
   const r = await run(id, { cwd, prompt: brief, write: true, model, effort, signal, minutes, execute });
-  return { ok: !r.error, summary: r.error ? id + ': ' + r.error : r.text, cost: r.cost, tools: r.tools };
+  const limited = r.error ? planLimit(r.error) : null;
+  return { ok: !r.error, summary: r.error ? id + ': ' + r.error : r.text, cost: r.cost, tools: r.tools, ...(limited && { limited: { ...limited, assistant: id } }) };
 }
 
 function reviewPrompt(item, diff) {
@@ -124,11 +147,12 @@ function verdict(text) {
 }
 async function review(id, { cwd, item, diff, model, effort, signal, minutes = 20, execute }) {
   const r = await run(id, { cwd, prompt: reviewPrompt(item, diff), write: false, model, effort, signal, minutes, execute });
-  if (r.error) return { approved: false, findings: 'The review did not finish: ' + r.error, cost: r.cost };
+  const limited = r.error ? planLimit(r.error) : null;
+  if (r.error) return { approved: false, findings: 'The review did not finish: ' + r.error, cost: r.cost, ...(limited && { limited: { ...limited, assistant: id } }) };
   return { ...verdict(r.text), cost: r.cost };
 }
 
 // The reviewer is the other assistant when both are set up, so no one reviews their own work.
 const reviewerFor = (worker, chosen) => chosen && chosen !== worker ? chosen : WORKERS.find(w => w !== worker);
 
-module.exports = { WORKERS, CLAUDE_COMMANDS, args, reader, run, work, review, reviewPrompt, verdict, reviewerFor, codexDefaults };
+module.exports = { WORKERS, CLAUDE_COMMANDS, args, reader, run, work, review, reviewPrompt, verdict, reviewerFor, codexDefaults, planLimit };

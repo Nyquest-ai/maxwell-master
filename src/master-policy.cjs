@@ -76,15 +76,26 @@ function releaseGate(release) {
 }
 
 // Spending and failure limits. spent: { today, task, tasksToday, failuresInARow } (US dollars).
-const DEFAULT_BUDGET = Object.freeze({ dailyUsd: 20, perTaskUsd: 4, tasksPerDay: 12, failuresInARow: 3 });
+// Master runs Claude Code and Codex on your Claude and ChatGPT subscriptions, where nothing is
+// billed: the dollars are estimates at API prices, so they are no limit unless you set one
+// (rc.9; it was $20 a day and $4 a task). Your plans' own limits pause the work instead
+// (master-agents.cjs planLimit). 0 means no limit.
+const DEFAULT_BUDGET = Object.freeze({ dailyUsd: 0, perTaskUsd: 0, tasksPerDay: 12, failuresInARow: 3 });
+// Before a task starts. A day's limit waits for tomorrow (wait: 'tomorrow'); failures in a row
+// stop the loop so you can look.
 function budgetCheck(spent = {}, budget = DEFAULT_BUDGET) {
   const b = { ...DEFAULT_BUDGET, ...budget };
-  // Dollars are estimates at API prices (on a Claude or ChatGPT subscription nothing is billed);
-  // 0 means no limit.
-  if (b.dailyUsd > 0 && (spent.today || 0) >= b.dailyUsd) return { ok: false, reason: 'Today’s usage limit of $' + b.dailyUsd + ' (estimated at API prices) is reached.' };
+  if (b.dailyUsd > 0 && (spent.today || 0) >= b.dailyUsd) return { ok: false, wait: 'tomorrow', reason: 'Today’s usage limit of $' + b.dailyUsd + ' (estimated at API prices) is reached.' };
   if (b.perTaskUsd > 0 && (spent.task || 0) >= b.perTaskUsd) return { ok: false, reason: 'This task reached its $' + b.perTaskUsd + ' usage limit (estimated at API prices).' };
-  if ((spent.tasksToday || 0) >= b.tasksPerDay) return { ok: false, reason: b.tasksPerDay + ' tasks today is the limit.' };
+  if ((spent.tasksToday || 0) >= b.tasksPerDay) return { ok: false, wait: 'tomorrow', reason: b.tasksPerDay + ' tasks today is the limit.' };
   if ((spent.failuresInARow || 0) >= b.failuresInARow) return { ok: false, reason: b.failuresInARow + ' tasks in a row failed. Master paused so you can look.' };
+  return { ok: true, reason: '' };
+}
+// While a task runs only its own limit counts. The day's limits are checked before a task
+// starts, so work already done is never thrown away for them (it was, at $20, in rc.8).
+function taskCheck(spent = {}, budget = DEFAULT_BUDGET) {
+  const b = { ...DEFAULT_BUDGET, ...budget };
+  if (b.perTaskUsd > 0 && (spent.task || 0) >= b.perTaskUsd) return { ok: false, reason: 'This task reached its $' + b.perTaskUsd + ' usage limit (estimated at API prices).' };
   return { ok: true, reason: '' };
 }
 
@@ -115,4 +126,4 @@ function taggable(tag, channel) {
   return false;
 }
 
-module.exports = { PROTECTED, LIMITS, REQUIRED, DEFAULT_BUDGET, protectedFile, classify, releaseGate, budgetCheck, untrusted, pushable, taggable };
+module.exports = { PROTECTED, LIMITS, REQUIRED, DEFAULT_BUDGET, protectedFile, classify, releaseGate, budgetCheck, taskCheck, untrusted, pushable, taggable };

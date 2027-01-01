@@ -402,9 +402,11 @@ test('engine: a protected change becomes a pull request, budgets pause the loop 
   e2.state.spent = { day: '2027-01-04', today: 1, tasksToday: 0, failuresInARow: 0 };
   e2.backlog.add({ kind: 'bug', ref: 'x', title: 'X', state: 'ready' });
   await e2.start(); await e2.loop;
-  assert.equal(e2.state.status, 'paused');
-  assert.match(e2.state.reason, /Today’s usage limit/);
-  assert.ok(c2.some(c => c[0] === 'telegram' && /paused/.test(c[1])));
+  // A day's limit waits for tomorrow instead of stopping the loop until Start (rc.9).
+  const waited = e2.recent.find(x => x.kind === 'waiting');
+  assert.match(waited.reason, /Today’s usage limit/);
+  assert.equal(waited.until, new Date(2027, 0, 5, 0, 1).getTime());
+  assert.ok(!c2.some(c => c[0] === 'telegram' && /paused/.test(c[1])), 'no alert for waiting');
   assert.ok(!c2.some(c => c[0] === 'work'));
 
   // After "3 tasks in a row failed", pressing Start runs again instead of pausing for the same
@@ -482,7 +484,48 @@ test('engine: outside working hours nothing runs, Stop ends the loop at once, an
   const v = e.stop();
   assert.equal(v.status, 'off');
   const text = e.digest();
-  assert.match(text, /last 24 hours[\s\S]*Spent today: \$0\.00 of \$20/);
+  assert.match(text, /last 24 hours[\s\S]*Estimated usage today: \$0\.00 at API prices/);
+  e.settings = checkSettings({ budget: { dailyUsd: 20 } }, e.settings);
+  assert.match(e.digest(), /Estimated usage today: \$0\.00 of \$20 at API prices/);
+});
+
+test('on subscriptions the dollar limits are off, and old default limits are dropped from saved settings', t => {
+  assert.deepEqual([DEFAULTS.budget.dailyUsd, DEFAULTS.budget.perTaskUsd], [0, 0]);
+  const dir = temp(t);
+  const save = v => { fs.mkdirSync(path.join(dir, 'master'), { recursive: true }); fs.writeFileSync(path.join(dir, 'master', 'settings.json'), JSON.stringify(v)); };
+  const load = () => new MasterEngine({ host: {}, dir, deps: { now: Date.now } }).settings.budget;
+  save({ budget: { dailyUsd: 20, perTaskUsd: 4, tasksPerDay: 12, failuresInARow: 4 } });
+  assert.deepEqual(load(), { dailyUsd: 0, perTaskUsd: 0, tasksPerDay: 12, failuresInARow: 4 });
+  save({ budget: { dailyUsd: 30, perTaskUsd: 4, tasksPerDay: 12, failuresInARow: 3 } });
+  assert.equal(load().dailyUsd, 30, 'a limit you chose stays');
+  save({ budgetV: 2, budget: { dailyUsd: 20, perTaskUsd: 4, tasksPerDay: 12, failuresInARow: 3 } });
+  assert.equal(load().dailyUsd, 20, 'saved from rc.9 on, 20 is your choice');
+});
+
+test('a plan limit puts the task back in Ready, counts no failure and waits for the reset', async t => {
+  const reset = new Date(2027, 0, 4, 15, 5).getTime();
+  const { e, dir, calls } = engine(t);
+  e.settings = checkSettings({ repo: dir }, e.settings);
+  e.deps.agents.work = async id => { calls.push(['work', id]); return { ok: false, summary: id + ': limit', cost: 0, limited: { assistant: id, until: reset, text: 'You have hit your limit' } }; };
+  const it = e.backlog.add({ kind: 'bug', ref: 'l', title: 'Limited', state: 'ready' }).item;
+  await e.start(); await e.loop;
+  assert.equal(e.backlog.get(it.key).state, 'ready');
+  assert.equal(e.state.spent.failuresInARow, 0);
+  assert.equal(e.state.spent.tasksToday, 0);
+  assert.ok(e.recent.some(x => x.kind === 'cycle-limited' && x.until === reset));
+  assert.ok(!e.backlog.get(it.key).history?.some?.(h => h.outcome === 'parked'));
+});
+
+test('plan limit messages from Claude Code and Codex are recognised, with their reset time', () => {
+  const { planLimit } = require('../src/master-agents.cjs');
+  const now = new Date(2027, 0, 4, 12, 0).getTime();
+  assert.equal(planLimit('Claude AI usage limit reached|1799100000', now).until, 1799100000000);
+  assert.equal(planLimit('You\u2019ve hit your limit \u00b7 resets 3pm (America/New_York)', now).until, new Date(2027, 0, 4, 15, 0).getTime());
+  assert.equal(planLimit("You've hit your usage limit. Upgrade to Pro or try again in 2 hours 5 minutes.", now).until, now + 125 * 60000);
+  assert.equal(planLimit('5-hour limit reached \u2219 resets 11am', now).until, new Date(2027, 0, 5, 11, 0).getTime());
+  assert.equal(planLimit('usage_limit_reached', now).until, null);
+  assert.equal(planLimit('Tests failed: expected 3', now), null);
+  assert.equal(planLimit('TypeError: cannot read x', now), null);
 });
 
 test('preview updates: the newest master-v pre-release newer than this build, never a stable release', () => {
@@ -553,7 +596,14 @@ test('engine: work and review run with the chosen model and effort, say so, and 
 });
 
 test('usage limits are estimates at API prices, and 0 means no limit', () => {
-  assert.match(policy.budgetCheck({ today: 20 }).reason, /estimated at API prices/);
+  assert.match(policy.budgetCheck({ today: 20 }, { dailyUsd: 20 }).reason, /estimated at API prices/);
+  // On subscriptions nothing is billed: no dollar limit unless you set one (rc.9).
+  assert.equal(policy.budgetCheck({ today: 500, task: 50 }).ok, true);
+  assert.equal(policy.budgetCheck({ today: 20 }, { dailyUsd: 20 }).wait, 'tomorrow');
+  assert.equal(policy.budgetCheck({ failuresInARow: 3 }).wait, undefined, 'failures stop the loop');
+  // While a task runs only its own limit counts, so finished work is not thrown away.
+  assert.equal(policy.taskCheck({ today: 500, tasksToday: 99, task: 1 }, { dailyUsd: 20, perTaskUsd: 4, tasksPerDay: 12 }).ok, true);
+  assert.equal(policy.taskCheck({ task: 5 }, { perTaskUsd: 4 }).ok, false);
   assert.equal(policy.budgetCheck({ today: 500, task: 50 }, { dailyUsd: 0, perTaskUsd: 0 }).ok, true);
   assert.equal(policy.budgetCheck({ tasksToday: 12 }, { dailyUsd: 0 }).ok, false, 'the task count still holds');
 });
