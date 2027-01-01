@@ -1331,3 +1331,19 @@ test('an ACP agent asking for a secret file waits on a Secret file card (0.99)',
   await send('And you');
   assert.equal(calls.at(-1).approveFile, undefined);
 });
+
+test('an imported transcript continues with the assistant that wrote it, with its file snapshots attached', async t => {
+  const { cmd, file, dialog } = fixture(t);
+  await cmd('scan');
+  dialog.importFile = async () => file('work.md', '# Work\n\n## You\n\nQ1\n\n## Codex\n\nA1\n\n## You\n\nQ2\n\n## Claude · claude-opus-5-5\n\nA2\n\n## File snapshot · PLAN.md\n\n- ship');
+  await cmd('pick');
+  const imported = await cmd('import', { index: 0 });
+  assert.equal(imported.chat.id, 'claude');
+  assert.deepEqual(imported.chat.turns.map(t => [t.question, t.id, t.model || '']), [['Q1', 'codex', ''], ['Q2', 'claude', 'claude-opus-5-5']]);
+  assert.deepEqual(imported.chat.files.map(f => [f.name, f.text]), [['PLAN.md', '- ship']]);
+  // An assistant that is not installed here is not chosen; the chat stays on the current one.
+  dialog.importFile = async () => file('agy.md', '## You\n\nQ\n\n## Antigravity\n\nA');
+  await cmd('pick');
+  const other = await cmd('import', { index: 0 });
+  assert.notEqual(other.chat.id, 'antigravity');
+});

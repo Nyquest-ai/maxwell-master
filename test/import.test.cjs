@@ -95,11 +95,14 @@ test('Simple JSON message arrays and provider-labelled conversations preserve hi
 });
 
 test('Plain Markdown and text become one historical turn without exposing the directory', () => {
-  const [chat] = parseChats('# Header\n\nUser: Hi\nBot: Hi!', 'C:\\Private\\History.md');
+  const [chat] = parseChats('# Header\n\nSome notes, no speakers.', 'C:\\Private\\History.md');
   assert.equal(chat.title, 'History');
   assert.equal(chat.turns.length, 1);
   assert.equal(chat.turns[0].id, 'imported');
-  assert.equal(chat.turns[0].answer, '# Header\n\nUser: Hi\nBot: Hi!');
+  assert.equal(chat.turns[0].answer, '# Header\n\nSome notes, no speakers.');
+  // Name prefixes are a conversation (rc.9): they split into turns.
+  const named = parseChats('# Header\n\nUser: Hi\nBot: Hi!', 'C:\\Private\\History.md')[0];
+  assert.deepEqual([named.title, named.turns.map(t => [t.question, t.answer, t.id])], ['Header', [['Hi', 'Hi!', 'imported']]]);
   assert.equal(parseChats('A pasted conversation')[0].turns[0].answer, 'A pasted conversation');
   assert.equal(parseChats('[User] Message', 'chat.txt')[0].turns[0].answer, '[User] Message');
 });
@@ -131,8 +134,9 @@ test('A Maxwell Markdown export comes back as its turns, assistants, pinned note
   assert.equal(chat.title, 'Release work');
   assert.deepEqual(chat.turns.slice(0, 3).map(t => [t.question, t.answer, t.id]), turns.map(t => [t.question, t.answer, t.id]));
   assert.equal(chat.notes, 'Stay on main.');
-  assert.deepEqual([chat.turns[3].question, chat.turns[3].answer, chat.turns[3].id], ['File snapshot · PLAN.md', '# Plan\n\n- ship', 'imported']);
-  assert.equal(chat.turns.length, 4);
+  // File snapshots come back as files (rc.9), not as turns.
+  assert.deepEqual(chat.files, [{ name: 'PLAN.md', text: '# Plan\n\n- ship' }]);
+  assert.equal(chat.turns.length, 3);
 });
 
 test('Other conversation layouts split into turns; loose text and other headings stay as they are', () => {
@@ -146,4 +150,108 @@ test('Other conversation layouts split into turns; loose text and other headings
   assert.equal(parseChats('# Notes\n\n## Summary\n\ntext\n\n## Claude\n\n', 'n.md')[0].turns[0].question, 'Imported transcript');
   const fenced = '```\n## You\nHi\n## Claude\nHello\n```';
   assert.equal(parseChats(fenced, 'f.md')[0].turns[0].answer, fenced, 'headings inside a code fence are text');
+});
+
+// rc.9: text imports keep every turn, who wrote it and what Maxwell knew about it.
+const pairs = chat => chat.turns.map(t => [t.question, t.answer, t.id]);
+
+test('A Maxwell export round-trips its times, models, effort, pasted replies and work done', () => {
+  const { markdown } = require('../src/core.cjs');
+  const when = Date.UTC(2027, 0, 1, 16, 33);
+  const turns = [
+    { question: 'Fix the updater', answer: 'Fixed.', id: 'claude', at: when, model: 'claude-opus-5-5', effort: 'high',
+      activity: { files: ['src/master-selfupdate.cjs', 'test/master-selfupdate.test.cjs'], commands: 12 } },
+    { question: 'Review it', answer: 'Looks right.', id: 'codex', at: when + 60000, model: 'gpt-6.3-astra', effort: 'ultra', manual: true },
+    { question: 'Anything else?', answer: 'No.', id: 'antigravity', at: when + 120000, activity: { edits: 3 } }
+  ];
+  const [chat] = parseChats(markdown({ title: 'Updater', notes: '', turns, files: [] }), 'Updater.md');
+  assert.deepEqual(chat.turns.map(({ question, answer, id, at, model, effort, manual, activity }) => ({ question, answer, id, at, model, effort, manual, activity })),
+    turns.map(({ question, answer, id, at, model, effort, manual, activity }) => ({ question, answer, id, at, model, effort, manual, activity })));
+});
+
+test('Headings of any level, names with a model or time, and "said:" lines in any case split turns', () => {
+  const md = parseChats('#### You said:\n\nHello\n\n##### ChatGPT said:\n\nHi there\n\n## Claude Code\n\nFrom Claude Code\n\n## User\n\nNext\n\n### Claude (Opus 4.6)\n\nOpus reply\n\n## You · 10:42 AM\n\nLast\n\n## Codex (gpt-6.3-astra) · 2026-12-31 09:00 UTC\n\nDone', 'web.md')[0];
+  assert.deepEqual(pairs(md), [['Hello', 'Hi there\n\nFrom Claude Code', 'claude'], ['Next', 'Opus reply', 'claude'], ['Last', 'Done', 'codex']]);
+  assert.equal(md.turns[1].model, 'Opus 4.6');
+  assert.equal(md.turns[2].model, 'gpt-6.3-astra');
+  const said = parseChats('you said:\nOne\nclaude said:\nTwo\n**You said:**\nThree\n**Gemini said:**\nFour', 'copied.txt')[0];
+  assert.deepEqual(pairs(said), [['One', 'Two', 'claude'], ['Three', 'Four', 'gemini']]);
+  // A heading that only starts with a speaker's name is text.
+  const text = parseChats('## You\n\nQ\n\n## Claude\n\nA\n\n## Claude · what I found in the logs today\n\nstill the answer', 'x.md')[0];
+  assert.deepEqual(pairs(text), [['Q', 'A\n\n## Claude · what I found in the logs today\n\nstill the answer', 'claude']]);
+});
+
+test('Name prefixes split turns, but only when no heading layout is there', () => {
+  const chat = parseChats('Human: What is 2+2?\nIt matters.\n\nAssistant: 4.\n\n**You:** And 3+3?\n**Claude:** 6.\nUser: Thanks\nChatGPT: Welcome', 'log.txt')[0];
+  assert.deepEqual(pairs(chat), [['What is 2+2?\nIt matters.', '4.', 'imported'], ['And 3+3?', '6.', 'claude'], ['Thanks', 'Welcome', 'chatgpt']]);
+  // In a heading transcript, a "You:" line inside an answer is part of the answer.
+  const headed = parseChats('## You\n\nWrite a dialogue\n\n## Claude\n\nYou: hi\nMe: hello', 'd.md')[0];
+  assert.deepEqual(pairs(headed), [['Write a dialogue', 'You: hi\nMe: hello', 'claude']]);
+  assert.equal(parseChats('Note: remember this\nTodo: that', 'n.txt')[0].turns[0].question, 'Imported transcript');
+});
+
+test('Maxwell handoff text (Copy text) comes back as its turns, notes, snapshots and work done', () => {
+  const { packet } = require('../src/core.cjs');
+  const chat = { id: 'claude', notes: 'Stay on main.', files: [{ name: 'PLAN.md', text: '# Plan\n- ship' }], turns: [
+    { question: 'Build it', answer: 'Built.', id: 'codex', at: 1, activity: { files: ['a.cjs'], commands: 2 } },
+    { question: 'Test it', answer: 'Tests pass.', id: 'claude', at: 2 },
+    { question: 'Pasted one', answer: 'From the web.', id: 'claude', at: 3, manual: true }] };
+  const text = 'Use project commands only as needed.\n\n' + packet(chat, 'What next?').prompt;
+  const [back] = parseChats(text, 'handoff.txt');
+  assert.deepEqual(pairs(back), [
+    ['(Text before the first message of the imported transcript)', 'Use project commands only as needed.', 'imported'],
+    ['Build it', 'Built.', 'codex'], ['Test it', 'Tests pass.', 'claude'], ['Pasted one', 'From the web.', 'claude'], ['What next?', '', 'imported']]);
+  assert.deepEqual(back.turns[1].activity, { files: ['a.cjs'], commands: 2 });
+  assert.equal(back.turns[3].manual, true);
+  assert.equal(back.notes, 'Stay on main.');
+  assert.deepEqual(back.files, [{ name: 'PLAN.md', text: '# Plan\n- ship' }]);
+});
+
+test('An unclosed code fence is text, and text or a reply before the first question is kept', () => {
+  const open = parseChats('## You\n\nSee this:\n```js\nconst a = 1;\n\n## Claude\n\nThat line is fine.\n\n## You\n\nThanks', 'o.md')[0];
+  assert.deepEqual(pairs(open), [['See this:\n```js\nconst a = 1;', 'That line is fine.', 'claude'], ['Thanks', '', 'imported']]);
+  const first = parseChats('Exported 1 Jan\n\nClaude said:\nHow can I help?\nYou said:\nFix it\nClaude said:\nFixed.', 'c.txt')[0];
+  assert.deepEqual(pairs(first), [['Exported 1 Jan', 'How can I help?', 'claude'], ['Fix it', 'Fixed.', 'claude']]);
+  const bare = parseChats('Claude said:\nHow can I help?\nYou said:\nFix it\nClaude said:\nFixed.', 'c.txt')[0];
+  assert.equal(bare.turns[0].question, '(The imported transcript starts with this reply.)');
+  const lead = parseChats('Skip to content\n\nYou said:\nHi\nChatGPT said:\nHello', 'c.txt')[0];
+  assert.deepEqual(pairs(lead), [['(Text before the first message of the imported transcript)', 'Skip to content', 'imported'], ['Hi', 'Hello', 'chatgpt']]);
+});
+
+test('A chat imported as one block is split in place, keeping the turns added since', () => {
+  const { splitImported, SHORTENED_MARK } = require('../src/import.cjs');
+  const blob = '# review maxwell\n\n## You\n\nreview maxwell and plan\n\n## Claude\n\nHere is the plan.\n\n## You\n\nok we now operate in master\n\n## Claude\n\nSaved.\n\n## File snapshot · notes.md\n\nkeep this';
+  const chat = { title: 'review maxwell', notes: '', files: [], turns: [
+    { question: 'Imported transcript', answer: blob, id: 'imported', at: 100 },
+    { question: 'how come no dials', answer: 'Because…', id: 'claude', at: 200 }] };
+  assert.equal(splitImported(chat), true);
+  assert.deepEqual(pairs(chat), [['review maxwell and plan', 'Here is the plan.', 'claude'], ['ok we now operate in master', 'Saved.', 'claude'], ['how come no dials', 'Because…', 'claude']]);
+  assert.deepEqual(chat.turns.map(t => t.at), [100, 100, 200]);
+  assert.deepEqual(chat.files.map(f => [f.name, f.text]), [['notes.md', 'keep this']]);
+  assert.equal(splitImported(chat), false, 'once only');
+  // Loose text, and a block cut short on import, stay as they are.
+  const loose = { title: 'x', turns: [{ question: 'Imported transcript', answer: 'just notes', id: 'imported', at: 1 }] };
+  assert.equal(splitImported(loose), false);
+  const cut = { title: 'x', turns: [{ question: 'Imported transcript', answer: blob + '\n\n' + SHORTENED_MARK + ' The full text is in the original session.]', id: 'imported', at: 1 }] };
+  assert.equal(splitImported(cut), false);
+  assert.equal(cut.turns.length, 1);
+});
+
+test('Opening a profile splits chats imported as one block and keeps Bring everything in counts right', () => {
+  const { initial, restore } = require('../src/core.cjs');
+  const db = initial();
+  const chat = db.threads[0];
+  chat.turns = [{ question: 'Imported transcript', answer: '## You\n\nQ1\n\n## Codex\n\nA1\n\n## You\n\nQ2\n\n## Claude\n\nA2', id: 'imported', at: 5 }];
+  db.gathered = { 'web:x': { uuid: chat.uuid, size: 1, mtime: 1, turns: 1 } };
+  restore(db);
+  assert.deepEqual(pairs(db.threads[0]), [['Q1', 'A1', 'codex'], ['Q2', 'A2', 'claude']]);
+  assert.equal(db.gathered['web:x'].turns, 2);
+});
+
+test('An imported chat continues with the assistant that wrote its last reply', () => {
+  const { continueWith } = require('../src/import.cjs');
+  assert.equal(continueWith([{ id: 'codex', answer: 'a' }, { id: 'claude', answer: 'b' }], 'codex'), 'claude');
+  assert.equal(continueWith([{ id: 'chatgpt', answer: 'a' }, { id: 'imported', answer: '' }], 'claude'), 'codex');
+  assert.equal(continueWith([{ id: 'gemini', answer: 'a' }], 'claude'), 'antigravity');
+  assert.equal(continueWith([{ id: 'imported', answer: 'a' }], 'claude'), 'claude');
 });

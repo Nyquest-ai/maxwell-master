@@ -311,6 +311,14 @@ function restore(db) {
   for (const id of providers) db.configs[id].effort ??= '';
   // What a reply had written before it ended (0.96), kept with the failure until the next message.
   for (const c of db.threads) if (c.partial !== undefined && !(c.partial && typeof c.partial.text === 'string' && c.partial.text.length <= 20000 && providers.includes(c.partial.id))) delete c.partial;
+  // Chats imported as one block before transcripts were split (1.1.0-rc.9) get their turns.
+  const { splitImported } = require('./import.cjs');
+  for (const c of db.threads) {
+    const before = c.turns?.length;
+    if (!c.pending && splitImported(c) && db.gathered) {
+      for (const g of Object.values(db.gathered)) if (g?.uuid === c.uuid && g.turns === before) g.turns = c.turns.length;
+    }
+  }
   for (const c of db.threads) if (c.pending) {
     const saved = c.pending.partial;
     if (typeof saved === 'string' && saved.trim() && providers.includes(c.pending.id)) c.partial = { text: saved.slice(-20000), id: c.pending.id, at: c.pending.at || 0 };
@@ -337,10 +345,21 @@ function summarize(db, meters = {}, now = Date.now()) {
   }
   return result;
 }
+// Each heading carries what Maxwell knows about the turn (when it was asked, the model and
+// effort that answered, a pasted reply) and the work line follows the reply, so importing
+// the file gives the same chat back (import.cjs).
+const exportModel = /^[\w.:/@+-]+(?: [\w.:/@+-]+){0,3}$/;
 function markdown(chat) {
   const parts = ['# ' + chat.title];
   if (chat.notes) parts.push('## Pinned notes\n\n' + chat.notes);
-  for (const t of chat.turns) parts.push('## You\n\n' + t.question, '## ' + labels[t.id] + '\n\n' + t.answer);
+  for (const t of chat.turns) {
+    const when = Number.isFinite(t.at) && t.at > 0 ? ' · ' + new Date(t.at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
+    const model = typeof t.model === 'string' && t.model.length <= 60 && exportModel.test(t.model) ? ' · ' + t.model : '';
+    const effort = typeof t.effort === 'string' && /^\S{1,20}$/.test(t.effort) ? ' · ' + t.effort + ' effort' : '';
+    const work = workDone(t);
+    parts.push('## You' + when + '\n\n' + t.question,
+      '## ' + labels[t.id] + (t.manual ? ' (pasted)' : '') + model + effort + '\n\n' + t.answer + (work ? '\n\n' + work : ''));
+  }
   for (const f of chat.files) parts.push('## File snapshot · ' + f.name + '\n\n' + f.text);
   return parts.join('\n\n') + '\n';
 }

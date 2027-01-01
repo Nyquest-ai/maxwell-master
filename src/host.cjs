@@ -1863,9 +1863,18 @@ class Host {
           case 'import': {
             const record = this.imports?.[data.index];
             check(Number.isInteger(data.index) && record?.turns?.length);
-            const fresh = thread(chat.id);
+            // The chat continues with the assistant that wrote the transcript's last reply.
+            const { continueWith, placeFiles } = require('./import.cjs');
+            const want = continueWith(record.turns, chat.id);
+            const fresh = thread(this.clis?.[want]?.available ? want : chat.id);
             fresh.title = record.title.slice(0,120);
             fresh.turns = record.turns;
+            // Its file snapshots come back as attached files while they fit.
+            if (Array.isArray(record.files) && record.files.length) {
+              const placed = placeFiles([], record.files);
+              fresh.files = placed.files;
+              fresh.turns = [...record.turns, ...placed.turns];
+            }
             // A Maxwell export's pinned notes come back as pinned notes.
             if (typeof record.notes === 'string' && record.notes.trim()) fresh.notes = field(record.notes, 8000).trim();
             db.threads.unshift(fresh);
