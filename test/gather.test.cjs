@@ -480,3 +480,23 @@ test('the Chats panel deletes several chats at once, keeping running ones and br
   const saved = restore(JSON.parse(JSON.stringify(host.db)));
   assert.equal(saved.threads.some(x => x.uuid === a.uuid), false);
 });
+
+test('a text transcript in Imports comes in as its turns, files and notes, once', async t => {
+  const f = fixture(t);
+  const md = '# Release plan\n\n## Pinned notes\n\nStay on main.\n\n## You · 2026-12-30 09:00 UTC\n\nPlan it\n\n## Claude · claude-opus-5-5\n\nPlanned.\n\n## You\n\nShip it\n\n## Codex\n\n' + 'x'.repeat(9000) + '\n\n## File snapshot · PLAN.md\n\n- ship';
+  write(path.join(f.maxwellRoot, 'Imports', 'release.md'), md);
+  const db = initial();
+  const plan = await scanOf(f, db);
+  const read = await gather.read(plan, { sources: ['web'] });
+  const chat = read.chats.map(c => c.chat).find(c => c.title === 'Release plan');
+  assert.deepEqual(chat.turns.map(t => [t.question, t.id]), [['Plan it', 'claude'], ['Ship it', 'codex']]);
+  assert.equal(chat.turns[0].at, Date.UTC(2026, 11, 30, 9));
+  assert.equal(chat.turns[0].model, 'claude-opus-5-5');
+  assert.equal(chat.turns[1].answer.length, 9000, 'a web export keeps long replies whole');
+  assert.equal(chat.id, 'codex', 'it continues with the assistant that wrote the last reply');
+  assert.equal(chat.notes, 'Stay on main.');
+  assert.deepEqual(chat.files.map(x => [x.name, x.text]), [['PLAN.md', '- ship']]);
+  gather.commit(db, read.chats);
+  const again = await scanOf(f, db);
+  assert.equal(again.items.filter(i => i.provider === 'web').length, 0, 'the same file is not brought in twice');
+});

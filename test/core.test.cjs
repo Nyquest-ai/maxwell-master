@@ -264,10 +264,11 @@ test('Markdown includes completed work, notes and snapshots without private app 
   reply(db, 'antigravity', 'Step two?', 'Test.');
   start(db, 'Unfinished');
   const output = markdown(chat);
+  const when = i => new Date(chat.turns[i].at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
   assert.equal(output, [
     '# Migration', '## Pinned notes', 'Review first.',
-    '## You', 'Step one?', '## Codex', 'Draft.',
-    '## You', 'Step two?', '## Antigravity', 'Test.',
+    '## You · ' + when(0), 'Step one?', '## Codex', 'Draft.',
+    '## You · ' + when(1), 'Step two?', '## Antigravity', 'Test.',
     '## File snapshot · plan.md', '* Sample',
   ].join('\n\n') + '\n');
 });

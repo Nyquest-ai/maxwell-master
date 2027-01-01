@@ -6,6 +6,7 @@ const unsupported = () => { throw Error('Unrecognized chat format. Choose a Chat
 const record = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const string = v => typeof v === 'string' ? v : '';
 const zeroId = /^00000000-0000-[04]000-[08]000-000000000000$/i;
+const { randomUUID } = require('node:crypto');
 const providers = ['openai', 'claude', 'codex', 'antigravity', 'grok', 'nyquest'];
 
 function parseJson(text) {
@@ -314,60 +315,248 @@ function session(text) {
   return parser.result();
 }
 
-// Text transcripts laid out as a conversation become real turns: Maxwell's own Markdown
-// export (# title, ## You, ## <assistant>, ## Pinned notes, ## File snapshot · name), the
-// same with User/Assistant headings, and ChatGPT's copied text ("You said:" / "ChatGPT
-// said:"). Only those exact headings split turns; any other heading, and anything inside a
-// code fence, is part of the text. Without both a question and an answer it stays one block.
+// Text transcripts laid out as a conversation become real turns. Three layouts, tried in
+// this order, and the first that gives both a question and an answer wins:
+// 1. Maxwell's handoff text ("Turn 1 • You", then the assistant's name on its own line),
+//    which Copy text puts on the clipboard, with its pinned notes and file snapshots.
+// 2. Headings: Maxwell's Markdown export (# title, ## You, ## Claude · model · effort,
+//    ## Pinned notes, ## File snapshot · name), any heading level from ## to ######, with
+//    User/Human/Assistant or an assistant's name, and "You said:" / "ChatGPT said:" lines.
+// 3. Name prefixes at the start of a line: "You: …", "**Claude:** …", "Human: …".
+// Only a known speaker name splits turns, never inside a code fence; a fence that never
+// closes is text. Text before the first message, and a reply before the first question,
+// are kept as a first turn. Without both a question and an answer it stays one block.
+const TRANSCRIPT_QUESTION = 'Imported transcript';
+const BEFORE_FIRST = '(Text before the first message of the imported transcript)';
+const REPLY_FIRST = '(The imported transcript starts with this reply.)';
+const SHORTENED_MARK = '[Shortened in Maxwell.';
+// The same limits as attaching files to a chat.
+const FILE_COUNT = 12, FILE_CHARS = 40000;
 function speakers() {
   const ids = new Map();
   for (const [id, label] of Object.entries(require('./core.cjs').labels)) ids.set(label.toLowerCase(), id);
-  for (const [name, id] of [['assistant', 'imported'], ['ai', 'imported'], ['chatgpt', 'chatgpt'], ['claude', 'claude'], ['gemini', 'gemini'], ['grok', 'grok'], ['copilot', 'imported']]) if (!ids.has(name)) ids.set(name, id);
+  for (const [name, id] of [['assistant', 'imported'], ['ai', 'imported'], ['bot', 'imported'], ['chatgpt', 'chatgpt'], ['gpt', 'chatgpt'],
+    ['claude', 'claude'], ['claude code', 'claude'], ['claude.ai', 'claude'], ['claude desktop', 'claude'], ['codex cli', 'codex'],
+    ['gemini', 'gemini'], ['bard', 'gemini'], ['grok', 'grok'], ['copilot', 'imported']]) if (!ids.has(name)) ids.set(name, id);
   return ids;
 }
 const USER = /^(you|user|human|me)$/i;
-function heading(line, ids) {
-  let m = /^#{2,3}\s+(.+?)\s*#*\s*$/.exec(line);
-  if (m) {
-    const name = m[1].replace(/\s+\(pasted\)$/i, '');
-    if (USER.test(name)) return { role: 'user' };
-    if (name === 'Pinned notes') return { kind: 'notes' };
-    const file = /^File snapshot · (.+)$/.exec(name);
-    if (file) return { kind: 'file', name: file[1] };
-    const id = ids.get(name.toLowerCase());
-    return id ? { role: 'assistant', id } : null;
+const MODEL = /^[\w.:/@+-]+(?: [\w.:/@+-]+){0,3}$/;
+// "2027-01-01 16:33 UTC", "2026-04-10T09:00:00Z", a date alone, or a time of day (shown, not kept).
+function detail(part, meta) {
+  const s = part.trim();
+  const time = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?)?\s*(UTC|Z|GMT)?$/i.exec(s);
+  if (time) {
+    const ms = Date.parse(time[1] + 'T' + (time[2] || '00:00') + (time[2] && !time[3] ? '' : 'Z'));
+    if (Number.isFinite(ms)) { meta.at = ms; return true; }
   }
-  m = /^(You|ChatGPT|Claude|Gemini|Grok|Copilot) said:\s*$/.exec(line);
-  if (m) return m[1] === 'You' ? { role: 'user' } : { role: 'assistant', id: ids.get(m[1].toLowerCase()) || 'imported' };
+  if (/^\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?$/i.test(s)) return true;
+  const effort = /^(\S{1,20}) effort$/i.exec(s);
+  if (effort) { meta.effort = effort[1].toLowerCase(); return true; }
+  if (!meta.model && s.length <= 60 && MODEL.test(s)) { meta.model = s; return true; }
+  return false;
+}
+// A speaker and what the label says about the reply: "Claude", "Claude (pasted)",
+// "Claude (Opus 4.6)", "Codex · gpt-6.3-astra · ultra effort", "You · 2027-01-01 16:33 UTC".
+function speaker(raw, ids) {
+  const parts = String(raw).trim().replace(/^\*\*(.+)\*\*$/, '$1').trim().split(/\s+·\s+/);
+  let name = parts.shift();
+  const meta = {};
+  const paren = /^(.+?)\s*\(([^()]{1,60})\)$/.exec(name);
+  if (paren) {
+    name = paren[1];
+    if (/^pasted$/i.test(paren[2].trim())) meta.manual = true; else parts.unshift(paren[2]);
+  }
+  name = name.trim();
+  const user = USER.test(name), id = user ? '' : ids.get(name.toLowerCase());
+  if (!user && !id) return null;
+  if (!parts.every(p => detail(p, meta))) return null;
+  if (user) return meta.model || meta.effort || meta.manual ? null : { role: 'user', ...(meta.at && { at: meta.at }) };
+  return { role: 'assistant', id, ...meta };
+}
+const TURN = /^Turn \d+ • You$/;
+const HANDOFF_END = /^(?:Conversation so far|Excerpts of earlier turns \(incomplete, \d+ omitted\))$/;
+function marker(line, ids, layout, cur) {
+  if (layout === 'turns') {
+    if (TURN.test(line)) return { role: 'user' };
+    if (line === 'Current request from the user') return { role: 'user', request: true };
+    if (HANDOFF_END.test(line)) return { kind: 'end' };
+    // The assistant's name on its own line, once per turn.
+    if (cur?.role === 'user' && !cur.request && line.trim()) {
+      const head = speaker(line, ids);
+      return head?.role === 'assistant' ? head : null;
+    }
+    return null;
+  }
+  if (layout === 'headings') {
+    const m = /^#{2,6}\s+(.+?)\s*#*\s*$/.exec(line);
+    if (m) {
+      const name = m[1].replace(/^\*\*(.+)\*\*$/, '$1').trim();
+      if (/^pinned notes$/i.test(name)) return { kind: 'notes' };
+      const file = /^File snapshot · (.+)$/.exec(name);
+      if (file) return { kind: 'file', name: file[1].trim() };
+      return speaker(name.replace(/\s+said:?$/i, '').replace(/:$/, ''), ids);
+    }
+    const said = /^\s*(?:\*\*)?(.{1,40}?) said:(?:\*\*)?\s*$/i.exec(line);
+    return said ? speaker(said[1], ids) : null;
+  }
+  const m = /^\s*(?:\*\*([^*:\n]{1,40}):\*\*|\*\*([^*:\n]{1,40})\*\*:|([A-Za-z][\w .()-]{0,39}):)(?:\s(.*))?$/.exec(line);
+  const head = m && speaker(m[1] || m[2] || m[3], ids);
+  return head && { ...head, first: m[4] || '' };
+}
+// The work line Maxwell adds after a reply in its handoffs and exports.
+function workLine(text) {
+  const m = /\n*\[Work done in the project\] ([^\n]+)\s*$/.exec(text);
+  if (!m) return { answer: text };
+  const activity = {};
+  for (const part of m[1].split(/\.\s+(?=(?:Files changed|File edits|Commands run): )/)) {
+    let x;
+    if ((x = /^Files changed: (.+?)(?: \(\+\d+ more\))?\.?$/.exec(part))) activity.files = x[1].split(', ').filter(Boolean).slice(0, 200);
+    else if ((x = /^File edits: (\d+)\.?$/.exec(part))) activity.edits = Number(x[1]);
+    else if ((x = /^Commands run: (\d+)\.?$/.exec(part))) activity.commands = Number(x[1]);
+    else return { answer: text };
+  }
+  return { answer: text.slice(0, m.index).trimEnd(), activity };
+}
+// What comes before the first turn of a handoff: its instruction, pinned notes and file snapshots.
+function handoffLead(lines) {
+  const out = { notes: [], files: [], rest: [] };
+  let into = out.rest, file = null;
+  for (const line of lines) {
+    if (file) {
+      if (line === 'End of snapshot') { out.files.push({ name: file.name, text: file.lines.join('\n').trim() }); file = null; into = out.rest; }
+      else file.lines.push(line);
+      continue;
+    }
+    const snap = /^Reference file snapshot ("(?:[^"\\]|\\.)*")$/.exec(line);
+    if (snap) { let name; try { name = JSON.parse(snap[1]); } catch { name = snap[1]; } file = { name, lines: [] }; continue; }
+    if (line === 'Pinned by the user') { into = out.notes; continue; }
+    if (/^Summary of turns 1 to \d+, written by /.test(line)) into = out.rest;
+    if (line.startsWith('Continue the same conversation. Answer the current request at the end.')) continue;
+    into.push(line);
+  }
+  if (file) out.rest.push('Reference file snapshot ' + JSON.stringify(file.name), ...file.lines);
+  return { notes: out.notes.join('\n').trim(), files: out.files.filter(f => f.text), rest: out.rest.join('\n').trim() };
+}
+function readTranscript(input, layout, fallbackTitle, at, ids) {
+  const lines = input.split(/\r?\n/);
+  // A fence that never closes is text, so it cannot hide the turns after it.
+  const loose = new Set();
+  for (let tries = 0; tries < 50; tries++) {
+    const blocks = [], lead = [];
+    let fence = '', open = -1, title = '', cur = null;
+    lines.forEach((line, i) => {
+      const mark = loose.has(i) ? null : /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+      if (mark && (!fence || (mark[0] === fence[0] && mark.length >= fence.length && !line.trim().slice(mark.length).trim()))) {
+        if (fence) fence = ''; else { fence = mark; open = i; }
+      } else if (!fence) {
+        const head = marker(line, ids, layout, cur);
+        if (head?.kind === 'end') { cur = null; return; }
+        if (head) {
+          blocks.push(cur = { ...head, lines: head.first ? [head.first] : [] });
+          return;
+        }
+        if (!blocks.length && !title && layout !== 'turns' && /^#\s+\S/.test(line)) { title = line.replace(/^#\s+/, '').trim(); return; }
+      }
+      (cur ? cur.lines : blocks.length ? [] : lead).push(line);
+    });
+    if (fence) { loose.add(open); continue; }
+    return build(blocks, lead, layout, title || fallbackTitle, at);
+  }
   return null;
 }
-function textTranscript(input, fallbackTitle) {
-  const ids = speakers(), blocks = [];
-  let fence = '', title = '', cur = null;
-  for (const line of input.split(/\r?\n/)) {
-    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-    if (mark && (!fence || (mark[0] === fence[0] && mark.length >= fence.length && !line.trim().slice(mark.length).trim()))) {
-      fence = fence ? '' : mark;
-    } else if (!fence) {
-      const head = heading(line, ids);
-      if (head) { blocks.push(cur = { ...head, lines: [] }); continue; }
-      if (!cur && !title && /^#\s+\S/.test(line)) { title = line.replace(/^#\s+/, '').trim(); continue; }
-    }
-    if (cur) cur.lines.push(line);
-  }
+function build(blocks, leadLines, layout, title, at) {
   const text = b => b.lines.join('\n').trim();
-  const said = blocks.filter(b => b.role);
-  if (!said.some(b => b.role === 'user' && text(b)) || !said.some(b => b.role === 'assistant' && text(b))) return null;
-  const chat = conversation(title || fallbackTitle, said.map(b => ({ role: b.role, text: text(b), id: b.id || 'imported' })));
-  if (!chat) return null;
-  const notes = blocks.filter(b => b.kind === 'notes').map(text).filter(Boolean).join('\n\n');
+  const said = blocks.filter(b => b.role && text(b));
+  if (!said.some(b => b.role === 'user') || !said.some(b => b.role === 'assistant')) return null;
+  let lead = { notes: '', files: [], rest: leadLines.join('\n').trim() };
+  if (layout === 'turns') lead = handoffLead(leadLines);
+  const turns = [];
+  let leadUsed = false;
+  for (const b of said) {
+    const body = text(b);
+    const last = turns.at(-1);
+    if (b.role === 'user') {
+      if (last && !last.answer && !last.lead) last.question += '\n\n' + body;
+      else turns.push({ question: body, answer: '', id: 'imported', at: b.at || at });
+      continue;
+    }
+    let turn = last;
+    if (!turn) {
+      turn = { question: lead.rest || REPLY_FIRST, answer: '', id: b.id, at: b.at || at, lead: true };
+      leadUsed = true;
+      turns.push(turn);
+    }
+    const { answer, activity } = workLine(body);
+    turn.id = b.id;
+    turn.answer += (turn.answer ? '\n\n' : '') + answer;
+    for (const k of ['model', 'effort', 'manual']) if (b[k]) turn[k] = b[k];
+    if (activity) turn.activity = activity;
+  }
+  for (const t of turns) delete t.lead;
+  if (lead.rest && !leadUsed) turns.unshift({ question: BEFORE_FIRST, answer: lead.rest, id: 'imported', at: turns[0].at });
+  const chat = { title: String(title || turns[0].question).trim().replace(/\s+/g, ' ').slice(0, 100) || TRANSCRIPT_QUESTION, turns };
+  const notes = [lead.notes, ...blocks.filter(b => b.kind === 'notes').map(text)].filter(Boolean).join('\n\n');
   if (notes) chat.notes = notes.slice(0, 8000);
-  // A file snapshot's text stays in the chat as a reference turn rather than being dropped.
-  for (const b of blocks.filter(b => b.kind === 'file' && text(b))) chat.turns.push({ question: 'File snapshot · ' + b.name, answer: text(b), id: 'imported', at: Date.now() });
+  const files = [...lead.files, ...blocks.filter(b => b.kind === 'file' && text(b)).map(b => ({ name: b.name, text: text(b) }))];
+  if (files.length) chat.files = files;
   return chat;
 }
+function textTranscript(input, fallbackTitle = '', at = Date.now()) {
+  const ids = speakers();
+  const layouts = input.split(/\r?\n/).some(line => TURN.test(line)) ? ['turns', 'headings', 'colon'] : ['headings', 'colon'];
+  for (const layout of layouts) {
+    const chat = readTranscript(input, layout, fallbackTitle, at, ids);
+    if (chat) return chat;
+  }
+  return null;
+}
+// File snapshots go back into the chat's files while they fit the attach limits;
+// the rest stay readable as reference turns.
+function placeFiles(existing, files, at = Date.now()) {
+  const kept = [], turns = [];
+  let count = existing.length, size = existing.reduce((n, f) => n + String(f.text || '').length, 0);
+  for (const f of files || []) {
+    const name = String(f.name).slice(0, 200);
+    if (count < FILE_COUNT && size + f.text.length <= FILE_CHARS) {
+      kept.push({ name, text: f.text, uuid: randomUUID(), at });
+      count++; size += f.text.length;
+    } else turns.push({ question: 'File snapshot · ' + name, answer: f.text, id: 'imported', at });
+  }
+  return { files: kept, turns };
+}
+// The assistant an imported chat continues with: the one that wrote its last reply,
+// or the Maxwell assistant for the site it came from.
+const CONTINUE = { openai: 'codex', chatgpt: 'codex', anthropic: 'claude', xai: 'grok', gemini: 'antigravity', googleai: 'antigravity' };
+function continueWith(turns, fallback) {
+  const { agents } = require('./core.cjs');
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const id = turns[i].answer ? turns[i].id : '';
+    if (agents.includes(id) && !/^acp\d$/.test(id)) return id;
+    if (CONTINUE[id]) return CONTINUE[id];
+  }
+  return fallback;
+}
+const isBlob = t => t?.question === TRANSCRIPT_QUESTION && t.id === 'imported' && typeof t.answer === 'string';
+// Chats imported before transcripts were split hold the whole file in one turn, which
+// every later handoff cut to an excerpt. Split them in place when the file reads as a
+// conversation, keeping any turns added since. One cut short on import is left alone.
+function splitImported(chat) {
+  const first = chat?.turns?.[0];
+  if (!isBlob(first) || first.answer.includes(SHORTENED_MARK)) return false;
+  const parsed = textTranscript(first.answer.trim(), chat.title, Number.isFinite(first.at) ? first.at : Date.now());
+  if (!parsed) return false;
+  chat.files = Array.isArray(chat.files) ? chat.files : [];
+  const placed = placeFiles(chat.files, parsed.files, first.at);
+  chat.files.push(...placed.files);
+  chat.turns = [...parsed.turns, ...placed.turns, ...chat.turns.slice(1)];
+  if (parsed.notes && !chat.notes) chat.notes = parsed.notes;
+  return true;
+}
 
-function parseChats(text, filename = '') {
+// at: the time given to a text transcript's turns that carry none (Bring everything in
+// passes the file's modified time, so the same file always reads the same).
+function parseChats(text, filename = '', { at = Date.now() } = {}) {
   const input = string(text).trim();
   if (!input || input.includes('\0')) throw Error('Choose a nonempty UTF-8 text file.');
   let chats;
@@ -376,12 +565,12 @@ function parseChats(text, filename = '') {
   else {
     if (filename && !/\.(md|markdown|txt)$/i.test(filename)) unsupported();
     const name = string(filename).split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
-    chats = [textTranscript(input, name) || { title: name.slice(0, 100) || 'Imported transcript',
-      turns: [{ question: 'Imported transcript', answer: input, id: 'imported', at: Date.now() }] }];
+    chats = [textTranscript(input, name, at) || { title: name.slice(0, 100) || TRANSCRIPT_QUESTION,
+      turns: [{ question: TRANSCRIPT_QUESTION, answer: input, id: 'imported', at }] }];
   }
   const visibleChats = chats.filter(Boolean);
   if (!visibleChats.length) throw Error('No visible chat text found. Select a main session or text transcript.');
   return visibleChats;
 }
 
-module.exports = { parseChats, sessionParser, conversation, claudeLine, codexLine, grokLine };
+module.exports = { parseChats, sessionParser, conversation, claudeLine, codexLine, grokLine, textTranscript, placeFiles, continueWith, splitImported, SHORTENED_MARK };

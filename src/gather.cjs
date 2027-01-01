@@ -26,25 +26,25 @@ const childProcess = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { fileURLToPath } = require('node:url');
 const { thread } = require('./core.cjs');
-const { parseChats, sessionParser, conversation, claudeLine, codexLine, grokLine } = require('./import.cjs');
+const { parseChats, sessionParser, conversation, claudeLine, codexLine, grokLine, continueWith, placeFiles, SHORTENED_MARK } = require('./import.cjs');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // What a chat keeps: Maxwell loads every chat at startup and compares them on save.
 const KEEP_TURNS = 60, KEEP_CHARS = 96_000, QUESTION_CHARS = 4_000, ANSWER_CHARS = 6_000;
+// A web export has no session to continue, so its chat is all there is: it keeps far more.
+const WEB_KEEP = { turns: 400, chars: 256_000, question: 16_000, answer: 32_000, note: '\n\n[Shortened in Maxwell. The full text is in the export file.]' };
 const HEAD = 256 * 1024, META_HEAD = 4 * 1024 * 1024;
 const MAX_EXPORT = 32 * 1024 * 1024, MAX_ZIP = 512 * 1024 * 1024;
 // Antigravity's artifacts (plans, walkthroughs) become file snapshots, within the attach limits.
 const ARTIFACTS = 6, ARTIFACT_CHARS = 40_000;
-const SHORTENED = '\n\n[Shortened in Maxwell. The full text is in the original session.]';
+const SHORTENED = '\n\n' + SHORTENED_MARK + ' The full text is in the original session.]';
 // Prompts Maxwell (and Gambit before it) sends to a CLI: those sessions are already Maxwell chats.
 // Full access adds the cli.cjs preamble in front of the others.
 const MAXWELL_PROMPT = /^\s*(?:(?:Maxwell|Gambit) access for this reply|(?:Maxwell|Gambit) chat cannot display native tool approval prompts|(?:Maxwell|Gambit) provides optional external tools for this turn|Continue the same conversation\. Answer the current request at the end\.|Use project commands and online resources only as needed for the current user request\.|Test only\. No tools or file access\.)/;
 const SOURCES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok Build', antigravity: 'Antigravity', opencode: 'OpenCode', web: 'Web exports' };
 // The chat continues the CLI's own session; OpenCode's IDs are not UUIDs, so it gets the text only.
 const RESUMABLE = new Set(['claude', 'codex', 'grok', 'antigravity']);
-// A web chat continues on the matching assistant Maxwell runs; its turns keep their origin.
 const resumable = item => RESUMABLE.has(item.provider) && item.resume !== false;
-const WEB_CHAT = { openai: 'codex', claude: 'claude', xai: 'grok', gemini: 'antigravity' };
 const APP_NAME = /^(?:ChatGPT|Claude|Codex|Antigravity|Grok|OpenCode|Gemini)\b/i;
 const NOT_OURS = /maxwell|gambit/i;
 const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
@@ -290,7 +290,7 @@ async function scanWeb(dir, add) {
     if (!st) continue;
     const take = (text, name, label) => {
       let chats;
-      try { chats = parseChats(text, name); } catch (e) { add({ provider: 'web', id: rel, skip: 'unreadable', note: label + ': ' + e.message }); return; }
+      try { chats = parseChats(text, name, { at: Math.round(st.mtimeMs) || Date.now() }); } catch (e) { add({ provider: 'web', id: rel, skip: 'unreadable', note: label + ': ' + e.message }); return; }
       chats.forEach((c, i) => add({ provider: 'web', id: hash(label + '\0' + c.title + '\0' + (c.turns[0]?.at || 0) + '\0' + String(c.turns[0]?.question || '').slice(0, 200)),
         source: label, index: i, chat: c, cwd: '', title: c.title, first: c.turns[0]?.question || '', updated: c.turns.at(-1)?.at || st.mtimeMs, size: st.size }));
     };
@@ -386,12 +386,13 @@ async function readTurns(item) {
   return parser.result()?.turns || [];
 }
 
-function shorten(text, max) { return text.length <= max ? text : text.slice(0, max) + SHORTENED; }
+function shorten(text, max, note = SHORTENED) { return text.length <= max ? text : text.slice(0, max) + note; }
 // The recent turns, each shortened, within KEEP_CHARS; the rest stay in the original session.
-function trim(turns) {
-  const kept = turns.slice(-KEEP_TURNS).map(t => ({ ...t, question: shorten(String(t.question || ''), QUESTION_CHARS), answer: shorten(String(t.answer || ''), ANSWER_CHARS) }));
+function trim(turns, web = false) {
+  const keep = web ? WEB_KEEP : { turns: KEEP_TURNS, chars: KEEP_CHARS, question: QUESTION_CHARS, answer: ANSWER_CHARS, note: SHORTENED };
+  const kept = turns.slice(-keep.turns).map(t => ({ ...t, question: shorten(String(t.question || ''), keep.question, keep.note), answer: shorten(String(t.answer || ''), keep.answer, keep.note) }));
   let size = kept.reduce((n, t) => n + t.question.length + t.answer.length, 0);
-  while (kept.length > 1 && size > KEEP_CHARS) { const t = kept.shift(); size -= t.question.length + t.answer.length; }
+  while (kept.length > 1 && size > keep.chars) { const t = kept.shift(); size -= t.question.length + t.answer.length; }
   return { turns: kept, omitted: turns.length - kept.length };
 }
 
@@ -518,7 +519,7 @@ function view(plan) {
 }
 
 function chatFor(item, turns, omitted, now, files = [], fallback = 'codex') {
-  const id = item.provider === 'web' ? WEB_CHAT[turns.find(t => t.answer)?.id || turns[0]?.id] || fallback : item.provider;
+  const id = item.provider === 'web' ? continueWith(turns, fallback) : item.provider;
   const c = thread(id);
   for (const t of turns) if (item.provider !== 'web') t.id = id;
   c.title = String(item.title || turns[0]?.question || '').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Imported chat';
@@ -544,8 +545,12 @@ async function read(plan, { sources, since = 0, onProgress = () => {}, now = Dat
       const files = item.brain ? await artifacts(item.brain) : [];
       if (!all.length && !files.length || all.length && item.provider !== 'web' && MAXWELL_PROMPT.test(all[0].question)) empty++;
       else {
-        const { turns, omitted } = trim(all);
-        chats.push({ item, chat: chatFor(item, turns, omitted, now, files, fallback) });
+        const { turns, omitted } = trim(all, item.provider === 'web');
+        // A transcript's file snapshots come back as the chat's files while they fit.
+        const placed = item.provider === 'web' && item.chat?.files?.length ? placeFiles(files, item.chat.files, now) : { files: [], turns: [] };
+        const chat = chatFor(item, [...turns, ...placed.turns], omitted, now, [...files, ...placed.files], fallback);
+        if (item.provider === 'web' && item.chat?.notes) chat.notes = item.chat.notes;
+        chats.push({ item, chat });
       }
     } catch (e) { failed.push(SOURCES[item.provider] + ' ' + String(item.id).slice(0, 40) + ': ' + String(e.message).slice(0, 120)); }
     if (++done % 10 === 0 || done === chosen.length) onProgress(done, chosen.length);
