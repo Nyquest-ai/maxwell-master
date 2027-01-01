@@ -29,6 +29,9 @@ fs.mkdirSync(repo);
 const g = (...a) => execFileSync('git', ['-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.invalid', ...a], { cwd: repo });
 g('init', '-q'); fs.writeFileSync(path.join(repo, 'PLAN.md'), 'Not done: a composer Swarm button.\n'); g('add', '-A'); g('commit', '-qm', 'first');
 g('remote', 'add', 'origin', 'https://github.com/example/maxwell.git');
+// Installed dependencies, which Start requires (untracked, as node_modules is in Maxwell).
+fs.mkdirSync(path.join(repo, 'node_modules', 'electron'), { recursive: true });
+fs.writeFileSync(path.join(repo, 'node_modules', 'electron', 'package.json'), '{}');
 
 async function smoke() {
   const host = new Host({ dir: profile, vault: await require(path.join(src, 'vault.cjs')).createVault({ storage: safeStorage, dir: profile }), cli,

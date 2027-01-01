@@ -47,7 +47,9 @@ effect (git, GitHub, assistants, spending) goes through one place that the polic
 3. **Work.** For the top ready item: a fresh worktree on `master/<item>`, a task brief
    (the item, the repository's conventions from `PLAN.md` and `CLAUDE.md`, the tests to
    add), and a coding assistant (Claude Code or Codex, headless, workspace-write in that
-   worktree only). Per-task token and time limits.
+   worktree only). Per-task token and time limits. Worktrees live in `.maxwell-master-tasks`
+   beside the clone, never in Master's profile: Maxwell's tests refuse app-settings folders
+   such as `%APPDATA%`. Start needs the clone's dependencies installed (`npm ci`).
 4. **Verify.** `npm run verify` in the worktree; on success the branch is pushed and the
    release workflow's dry run tests Windows, Linux and both Macs.
 5. **Review.** A different assistant reviews the diff against the item and the policy, and

@@ -332,7 +332,7 @@ function engine(t, over = {}) {
       candidate: async o => { calls.push(['candidate', o.items.length, o.systems.join(',')]); return { version: '1.1.1', commit: 'a'.repeat(40), checks: { windows: true, linux: true, 'mac-intel': true }, ok: true, items: o.items.map(i => i.key), reruns: [] }; },
       publish: async o => { calls.push(['publish', o.release.approval.commit]); return 'v1.1.1'; }
     },
-    checkUpdate: async () => null,
+    checkUpdate: async () => null, hasDependencies: async () => true,
     now: () => new Date(2027, 0, 4, 12).getTime(),
     ...over
   };
@@ -434,6 +434,42 @@ test('engine: a protected change becomes a pull request, budgets pause the loop 
   assert.equal((await e2.command('masterSettings', { worker: 'codex' })).settings.worker, 'codex');
   assert.equal(JSON.parse(fs.readFileSync(path.join(d2, 'master', 'settings.json'), 'utf8')).worker, 'codex');
   await assert.rejects(e2.command('masterFly'), /Unknown Master request/);
+});
+
+test('engine: task folders sit beside the repository, never in Master’s profile, and the old ones are cleared', async t => {
+  const { e, dir, deps } = engine(t);
+  const repo = path.join(dir, 'maxwell'); fs.mkdirSync(repo);
+  e.settings = checkSettings({ repo, release: { after: 1 } }, e.settings);
+  const roots = [], removed = [];
+  const wt = deps.git.worktree;
+  deps.git.worktree = async (r, root, name) => { roots.push(root); return wt(r, root, name); };
+  deps.git.remove = async (r, d) => { removed.push(d); fs.rmSync(d, { recursive: true, force: true }); };
+  const candidate = deps.release.candidate;
+  deps.release.candidate = async o => { roots.push(o.root); return candidate(o); };
+  // What rc.5 and earlier left in the profile.
+  const old = path.join(dir, 'master', 'worktrees', 'raise-coverage');
+  fs.mkdirSync(path.join(old, 'test'), { recursive: true });
+  e.backlog.add({ kind: 'bug', ref: 'r', title: 'Fix the palette', state: 'ready' });
+  await e.start(); await e.loop;
+  const want = path.join(dir, '.maxwell-master-tasks');
+  assert.deepEqual([...new Set(roots)], [want], 'work and release use the folder beside the repository');
+  assert.ok(roots.every(r => !r.startsWith(path.join(dir, 'master'))), 'nothing in Master’s profile');
+  assert.deepEqual(removed.filter(d => d.startsWith(path.join(dir, 'master'))), [old]);
+  assert.equal(fs.existsSync(path.join(dir, 'master', 'worktrees')), false);
+  assert.ok(e.view().log.some(l => l.kind === 'note' && l.text.includes('.maxwell-master-tasks')));
+});
+
+test('engine: Start refuses a clone without its dependencies, saying to run npm ci, and nothing runs', async t => {
+  const { e, dir, calls } = engine(t, { hasDependencies: undefined });
+  delete e.deps.hasDependencies;
+  e.settings = checkSettings({ repo: dir }, e.settings);
+  e.backlog.add({ kind: 'bug', ref: 'd', title: 'Needs deps', state: 'ready' });
+  await assert.rejects(e.start(), /no dependencies installed[\s\S]*npm ci/);
+  assert.ok(!calls.some(c => c[0] === 'worktree' || c[0] === 'work'));
+  fs.mkdirSync(path.join(dir, 'node_modules', 'electron'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'node_modules', 'electron', 'package.json'), '{}');
+  await e.start(); await e.loop;
+  assert.ok(calls.some(c => c[0] === 'work'), 'with them installed the loop works');
 });
 
 test('engine: outside working hours nothing runs, Stop ends the loop at once, and the digest sums up the day', async t => {
