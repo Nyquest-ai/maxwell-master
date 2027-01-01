@@ -1866,6 +1866,8 @@ class Host {
             const fresh = thread(chat.id);
             fresh.title = record.title.slice(0,120);
             fresh.turns = record.turns;
+            // A Maxwell export's pinned notes come back as pinned notes.
+            if (typeof record.notes === 'string' && record.notes.trim()) fresh.notes = field(record.notes, 8000).trim();
             db.threads.unshift(fresh);
             db.active = fresh.uuid;
             this.imports = null;
