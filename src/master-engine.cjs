@@ -95,6 +95,8 @@ function testRunner({ env = process.env, platform = process.platform, probe } = 
   return keep({ exe: process.execPath, node: false });
 }
 
+const hasDependencies = async repo => fs.existsSync(path.join(repo, 'node_modules', 'electron', 'package.json'));
+
 // npm run check and the unit tests in a task's worktree.
 function localTests(dir, signal) {
   const run = testRunner();
@@ -218,7 +220,7 @@ class MasterEngine {
   }
   steps(available) {
     const s = this.settings, G = this.deps.git, A = this.deps.agents;
-    const wtRoot = path.join(this.root, 'worktrees');
+    const wtRoot = this.taskRoot();
     const step = (name, item) => { this.state.step = name; this.state.item = item?.title || ''; this.changed(); };
     return {
       intake: async () => { step('Looking for work'); return this.gather(); },
@@ -280,6 +282,11 @@ class MasterEngine {
     check(this.settings.repo, 'Choose your Maxwell repository folder in Master settings first.');
     if (this.loop) return this.view();
     await this.target(this.settings.repo);
+    // Every task links the clone's node_modules; without it (it was once emptied by a cleanup
+    // that followed that link) tests that need Electron fail in every task, whatever it changed.
+    check(await (this.deps.hasDependencies || hasDependencies)(this.settings.repo),
+      'Your Maxwell clone has no dependencies installed, so its tests cannot pass in any task. Run npm ci in ' + this.settings.repo + ', then press Start.');
+    await this.clearOldTaskRoot();
     this.stopAsked = false;
     this.abort = new AbortController();
     // Pressing Start means the maintainer has looked: the failures-in-a-row stop starts counting
@@ -291,6 +298,17 @@ class MasterEngine {
     this.log('start', failed ? { cleared: failed } : {});
     this.loop = this.run().catch(e => { this.set('paused', { reason: e.message, step: '' }); this.log('error', { text: e.message }); }).finally(() => { this.loop = null; });
     return this.view();
+  }
+  // Task and release folders sit beside the repository, in .maxwell-master-tasks. They were in
+  // Master's profile (%APPDATA%), where Maxwell's own tests refuse to share folders with
+  // assistants ("does not share … app-settings folders"), so several tests failed in every task
+  // whatever it changed.
+  taskRoot() { return path.join(path.dirname(this.settings.repo), '.maxwell-master-tasks'); }
+  async clearOldTaskRoot() {
+    const old = path.join(this.root, 'worktrees');
+    let names; try { names = fs.readdirSync(old); } catch { return; }
+    for (const n of names) await this.deps.git.remove(this.settings.repo, path.join(old, n)).catch(() => {});
+    try { fs.rmdirSync(old); this.log('note', { text: 'Task folders now live in ' + this.taskRoot() }); } catch { /* something left; the next Start tries again */ }
   }
   pause() { this.stopAsked = true; this.set(this.loop ? 'stopping' : 'paused', { reason: 'Pausing after this step' }); this.log('pause', {}); return this.view(); }
   stop() { this.stopAsked = true; this.abort?.abort(); this.set(this.loop ? 'stopping' : 'off', { reason: 'Stopped' }); this.log('stop', {}); return this.view(); }
@@ -419,7 +437,7 @@ class MasterEngine {
     const pending = this.state.release && this.state.release.status !== 'published';
     if (!merged.length || (!force && (merged.length < this.settings.release.after || pending))) return null;
     this.set(this.state.status, { step: 'Preparing a release candidate' });
-    const c = await this.deps.release.candidate({ repo: this.settings.repo, root: path.join(this.root, 'worktrees'), items: merged, systems: [...new Set([...this.settings.ci.systems, 'mac-arm'])], signal: this.abort?.signal });
+    const c = await this.deps.release.candidate({ repo: this.settings.repo, root: this.taskRoot(), items: merged, systems: [...new Set([...this.settings.ci.systems, 'mac-arm'])], signal: this.abort?.signal });
     for (const r of c.reruns || []) this.log('rerun', { item: 'Release ' + c.version, why: r.why, url: c.url });
     this.state.release = { version: c.version, commit: c.commit, checks: c.checks, url: c.url, items: c.items, status: c.ok ? 'awaiting approval' : 'tests failed', detail: c.detail || '', at: this.deps.now() };
     this.log('release', { version: c.version, ok: c.ok });
