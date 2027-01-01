@@ -41,6 +41,8 @@ async function smoke() {
   const published = [];
   host.master.deps = { ...host.master.deps, discover: async () => ({}), checkUpdate: async () => ({ tag: 'master-v9.9.9-rc.1', label: '9.9.9-rc.1', url: 'https://github.com/example/maxwell/releases/tag/master-v9.9.9-rc.1' }),
     git: { ...mgit, ensureNext: async () => false, gh: async () => '[]' },
+    // The picker lists without asking a real Codex; your own Codex settings, as config.toml gives them.
+    listModels: async id => require(path.join(src, 'cli.cjs')).fallbackModels(id), codexDefaults: () => ({ model: 'gpt-6.3-astra', effort: 'ultra' }),
     release: { ...host.master.deps.release, publish: async o => { published.push(o.release); return 'v1.1.1'; } } };
   const win = await createWindow(host, false);
   const web = win.webContents, errors = [];
@@ -144,6 +146,24 @@ async function smoke() {
   await until('document.querySelector("#msFails")');
   assert.equal(await run('document.querySelector("#msFails").value'), '4');
   console.log('PASS · settings: budget and worker saved, and leaving the page saves too');
+
+  // Models: the chat pickers' lists, your Codex default named, and the choice saved and used.
+  await until('document.querySelectorAll("#msModelCodex option").length > 2');
+  assert.match(await run('document.querySelector("#msModelCodex option[value=\'\']").textContent'), /Your Codex default \(gpt-6\.3-astra\)/);
+  assert.match(await run('document.querySelector("#msEffortCodex option[value=\'\']").textContent'), /Your Codex default \(ultra\)/);
+  assert.ok(await run('!!document.querySelector("#msModelClaude option[value=opus]")'), 'Claude Code’s models are listed');
+  assert.match(await run('document.querySelector(".masterSettings").innerText'), /nothing is billed/);
+  await run('document.querySelector("#msModelClaude").value="opus";document.querySelector("#msEffortClaude").value="max";document.querySelector("#msAdapt").checked=false');
+  await click('masterSave');
+  await said('Master settings saved');
+  const chosen = JSON.parse(fs.readFileSync(path.join(profile, 'master', 'settings.json'), 'utf8'));
+  assert.deepEqual([chosen.models.claude, chosen.efforts.claude, chosen.adapt], ['opus', 'max', false]);
+  await click('masterTab', 'overview');
+  const overview = await run('document.querySelector(".masterBody").innerText');
+  assert.match(overview, /Work: Codex · gpt-6\.3-astra · ultra \(your Codex settings\)\. Review: Claude Code · opus · max \(Master settings\)/);
+  assert.match(overview, /≈\$[\d.]+ of \$7\.50 estimated usage/);
+  await shot('master-overview-models');
+  console.log('PASS · models: pickers from the chat lists, your Codex default, saved and shown with usage as an estimate');
 
   // Learned: the attempt counted against coverage work.
   await click('masterTab', 'learned');

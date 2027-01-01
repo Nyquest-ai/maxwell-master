@@ -20,7 +20,9 @@ const MINUTE = 60_000;
 // The installed copy updates itself; a source checkout or any other folder doesn't.
 const copyKind = () => (require('./updater.cjs').copyKind() === 'source' ? 'source' : require('./master-selfupdate.cjs').installed() ? 'installed' : 'portable');
 const DEFAULTS = Object.freeze({
-  repo: '', worker: 'claude', reviewer: 'codex', models: { claude: '', codex: '' },
+  repo: '', worker: 'claude', reviewer: 'codex', models: { claude: '', codex: '' }, efforts: { claude: '', codex: '' },
+  // Switch to the other assistant when its record for that kind of work is better, and try it now and then.
+  adapt: true,
   budget: { ...policy.DEFAULT_BUDGET }, taskMinutes: 45,
   schedule: { days: [0, 1, 2, 3, 4, 5, 6], from: 0, to: 24 }, pauseMinutes: 10,
   ci: { systems: ['windows', 'linux', 'mac-intel'], beforeMerge: true },
@@ -30,6 +32,8 @@ const DEFAULTS = Object.freeze({
 });
 
 function check(ok, message) { if (!ok) throw Error(message); }
+// The effort levels each CLI accepts (cli.cjs LEVELS); a model may offer fewer.
+const EFFORTS = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] };
 const day = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
 function writeJson(file, value) {
@@ -47,7 +51,12 @@ function checkSettings(input, old = DEFAULTS) {
   if (v.repo !== undefined) { check(v.repo === '' || (typeof v.repo === 'string' && path.isAbsolute(v.repo)), 'Choose the repository folder.'); s.repo = v.repo; }
   if (v.worker !== undefined) { check(agents.WORKERS.includes(v.worker), 'The worker is Claude Code or Codex.'); s.worker = v.worker; }
   if (v.reviewer !== undefined) { check(agents.WORKERS.includes(v.reviewer), 'The reviewer is Claude Code or Codex.'); s.reviewer = v.reviewer; }
-  if (v.models) s.models = { claude: String(v.models.claude || '').slice(0, 80).replace(/[^\w.:-]/g, ''), codex: String(v.models.codex || '').slice(0, 80).replace(/[^\w.:-]/g, '') };
+  if (v.models) s.models = { claude: String(v.models.claude || '').slice(0, 80).replace(/[^\w.:/-]/g, ''), codex: String(v.models.codex || '').slice(0, 80).replace(/[^\w.:/-]/g, '') };
+  if (v.efforts) {
+    const level = (id, e) => { e = String(e || ''); check(!e || EFFORTS[id].includes(e), 'Choose an effort ' + (id === 'claude' ? 'Claude Code' : 'Codex') + ' offers.'); return e; };
+    s.efforts = { claude: level('claude', v.efforts.claude), codex: level('codex', v.efforts.codex) };
+  }
+  if (v.adapt !== undefined) s.adapt = v.adapt !== false;
   if (v.budget) s.budget = { dailyUsd: num(v.budget.dailyUsd, 0, 1000, 20), perTaskUsd: num(v.budget.perTaskUsd, 0, 200, 4),
     tasksPerDay: Math.round(num(v.budget.tasksPerDay, 0, 200, 12)), failuresInARow: Math.round(num(v.budget.failuresInARow, 1, 20, 3)) };
   if (v.taskMinutes !== undefined) s.taskMinutes = Math.round(num(v.taskMinutes, 5, 240, 45));
@@ -184,6 +193,8 @@ class MasterEngine {
       learned: Object.entries(st.kinds).map(([kind, s]) => ({ kind, tries: s.tries, rate: Math.round(learn.rate(s) * 100), cost: Math.round(s.cost * 100) / 100 })),
       assistants: Object.entries(st.assistants).map(([id, kinds]) => ({ id, tries: Object.values(kinds).reduce((n, s) => n + s.tries, 0),
         rate: Math.round(learn.rate(Object.values(kinds).reduce((a, s) => ({ good: a.good + s.good, bad: a.bad + s.bad }), { good: 0, bad: 0 })) * 100) })),
+      using: { worker: this.settings.worker, reviewer: agents.reviewerFor(this.settings.worker, this.settings.reviewer), claude: this.choice('claude'), codex: this.choice('codex'), adapt: this.settings.adapt !== false },
+      choices: this.choices || null, codexOwn: (this.deps.codexDefaults || agents.codexDefaults)(),
       digest: this.state.digest, update: this.state.update || null, staged: this.readyUpdate()?.label || '', selfUpdates: !!this.selfUpdates, copy: copyKind(), copyFolder: path.dirname(process.execPath), label: require('../package.json').maxwellLabel || require('../package.json').version
     };
   }
@@ -218,6 +229,25 @@ class MasterEngine {
     } catch {}
     return found;
   }
+  // What an assistant runs with: the model and effort chosen in Master's settings; for Codex,
+  // otherwise the ones in its own config.toml (which --ignore-user-config skips); else the CLI's default.
+  choice(id) {
+    const s = this.settings, mine = { model: s.models?.[id] || '', effort: s.efforts?.[id] || '' };
+    const own = id === 'codex' ? (this.deps.codexDefaults || agents.codexDefaults)() : { model: '', effort: '' };
+    const model = mine.model || own.model;
+    const effort = mine.effort || (!mine.model || mine.model === own.model ? own.effort : '');
+    const from = mine.model || mine.effort ? 'Master settings' : own.model || own.effort ? 'your Codex settings' : '';
+    return { model, effort, from, label: (model || 'default model') + ' · ' + (effort || 'default effort') + (from ? ' (' + from + ')' : '') };
+  }
+  // The picker lists: Claude Code's documented models, and Codex's own list when it answers.
+  async modelChoices({ refresh = false } = {}) {
+    if (this.choices && !refresh) return this.choices;
+    const cli = require('./cli.cjs'), list = this.deps.listModels || (id => cli.listModels({ id, cwd: this.settings.repo || undefined }));
+    const pick = async id => { try { return await list(id); } catch { return cli.fallbackModels(id); } };
+    const slim = ms => ms.filter(m => m.id).map(m => ({ id: m.id, label: m.label, efforts: m.efforts || [] }));
+    this.choices = { claude: slim(await pick('claude')), codex: slim(await pick('codex')) };
+    return this.choices;
+  }
   steps(available) {
     const s = this.settings, G = this.deps.git, A = this.deps.agents;
     const wtRoot = this.taskRoot();
@@ -226,12 +256,13 @@ class MasterEngine {
       intake: async () => { step('Looking for work'); return this.gather(); },
       work: async (item, { brief, attempt }) => {
         step(attempt > 1 ? 'Working again (attempt ' + attempt + ')' : 'Working', item);
-        const worker = learn.pickWorker(learn.stats(this.backlog.items), item.kind, available, s.worker);
+        const worker = s.adapt === false && available.includes(s.worker) ? s.worker : learn.pickWorker(learn.stats(this.backlog.items), item.kind, available, s.worker);
+        const use = this.choice(worker);
         check(worker, 'Neither Claude Code nor Codex is set up.');
         const wt = item._wt && attempt > 1 ? item._wt : await G.worktree(s.repo, wtRoot, item.title);
         Object.defineProperty(item, '_wt', { value: wt, enumerable: false, configurable: true, writable: true });
-        this.log('work', { item: item.title, worker, branch: wt.branch, attempt });
-        const r = await A.work(worker, { cwd: wt.dir, brief, model: s.models[worker], signal: this.abort.signal, minutes: s.taskMinutes });
+        this.log('work', { item: item.title, worker, model: use.label, branch: wt.branch, attempt, why: worker === s.worker ? '' : available.includes(s.worker) ? 'switched from ' + s.worker + ' by the record on the Learned page' : s.worker + ' is not set up' });
+        const r = await A.work(worker, { cwd: wt.dir, brief, model: use.model, effort: use.effort, signal: this.abort.signal, minutes: s.taskMinutes });
         if (!r.ok) return { ...r, assistant: worker, branch: wt.branch };
         const change = await G.changes(wt.dir, wt.base);
         if (!change.files.length) return { ok: false, summary: worker + ' made no changes. ' + String(r.summary).slice(0, 400), cost: r.cost, assistant: worker };
@@ -252,8 +283,10 @@ class MasterEngine {
         const reviewer = agents.reviewerFor(work.assistant, s.reviewer);
         if (!available.includes(reviewer)) return { approved: false, findings: 'The reviewer (' + reviewer + ') is not set up.' };
         step('Review by ' + reviewer, item);
+        const use = this.choice(reviewer);
+        this.log('review', { item: item.title, reviewer, model: use.label });
         const diff = await G.diffText(work.dir, work.base);
-        return A.review(reviewer, { cwd: work.dir, item, diff, model: s.models[reviewer], signal: this.abort.signal });
+        return A.review(reviewer, { cwd: work.dir, item, diff, model: use.model, effort: use.effort, signal: this.abort.signal });
       },
       integrate: async (item, work) => {
         step('Merging into next', item);
@@ -485,6 +518,7 @@ class MasterEngine {
   async command(op, data = {}) {
     switch (op) {
       case 'masterView': return this.view();
+      case 'masterModels': await this.modelChoices({ refresh: !!data?.refresh }); return this.view();
       case 'masterStart': return this.start();
       case 'masterPause': return this.pause();
       case 'masterStop': return this.stop();

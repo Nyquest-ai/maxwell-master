@@ -24,7 +24,7 @@ const masterUI=(()=>{
       <p class="masterStatus"><b class="status ${esc(m.status)}">${esc(STATUS[m.status]||m.status)}</b>${m.step?' · '+esc(m.step):''}${m.item?'<br><small class="ell">'+esc(m.item)+'</small>':''}${m.reason&&!running?'<br><small>'+esc(m.reason)+'</small>':''}</p>
       ${m.repo?'':btn('masterRepo','folder','Choose your Maxwell repository','primary','The git clone of Maxwell that Master improves')}
       <div class="row">${running?btn('masterPause','clock','Pause','outline','Finish the current step, then pause')+btn('masterStop','stop','Stop','outline','Stop now, including a running assistant'):btn('masterStart','bolt','Start','primary','Run the loop: find work, change, test, review, merge')}</div>
-      <p class="sub">${money(m.spent)} of ${money(m.daily)} today · ${m.tasks} task${m.tasks===1?'':'s'}</p>
+      <p class="sub" title="${esc(USAGE)}">${usage(m.spent,m.daily)} today · ${m.tasks} task${m.tasks===1?'':'s'}</p>
       ${btn('masterOpen','check','Ready <span class="count">'+m.ready+'</span>','','Work Master will do next','work')}
       ${btn('masterOpen','hand','Needs you <span class="count">'+m.needsYou+'</span>',m.needsYou?'accent':'','Proposals to choose and changes to review','work')}
       ${btn('masterOpen','branch','Merged, not released <span class="count">'+m.merged+'</span>','','In the next branch','work')}
@@ -53,7 +53,8 @@ const masterUI=(()=>{
       data.update?'<div class="notice">'+icon('spark')+'<span>Maxwell Master '+esc(data.update.label)+' is available (you run '+esc(data.label)+'). '+(data.selfUpdates&&data.settings.autoUpdate!==false&&data.update.windows?'Master is downloading it and installs it when idle. ':(data.update.url?btn('openExternal','external','Open the release','link','',data.update.url):'')+' Pause Master before you replace it.')+'</span></div>':'';
     return up+`<div class="notice warn">${icon('info')}<span>${esc(data.notice)}</span></div>
       <p><b class="status ${esc(data.status)}">${esc(STATUS[data.status]||data.status)}</b>${data.step?' · '+esc(data.step):''}${data.item?' · '+esc(data.item):''}${data.reason?'<br><small>'+esc(data.reason)+'</small>':''}</p>
-      <p class="sub">Today: ${money(data.spent.today)} of ${money(data.budget.dailyUsd)}, ${data.spent.tasksToday} of ${data.budget.tasksPerDay} tasks${data.spent.failuresInARow?', '+data.spent.failuresInARow+' failed in a row':''}. Repository: ${data.settings.repo?esc(data.settings.repo):'not chosen'}.</p>
+      <p class="sub">${who()}</p>
+      <p class="sub" title="${esc(USAGE)}">Today: ${usage(data.spent.today,data.budget.dailyUsd)}, ${data.spent.tasksToday} of ${data.budget.tasksPerDay} tasks${data.spent.failuresInARow?', '+data.spent.failuresInARow+' failed in a row':''}. Repository: ${data.settings.repo?esc(data.settings.repo):'not chosen'}.</p>
       <h4>Release</h4>${rel}
       <h4>Digest</h4><pre class="paper">${esc(data.digest||'No digest yet.')}</pre>`;
   }
@@ -65,13 +66,34 @@ const masterUI=(()=>{
   }
   function activity(){
     if(!data.log.length)return '<p class="sub">No activity yet.</p>';
-    return '<div class="masterLog">'+data.log.map(e=>'<div><small>'+esc(when(e.at))+'</small> <b>'+esc(e.kind)+'</b> '+esc([e.item,e.state,e.text,e.reason,e.why,e.tag,e.version,e.title,e.body].filter(Boolean).join(' · ').slice(0,400))+'</div>').join('')+'</div>';
+    return '<div class="masterLog">'+data.log.map(e=>'<div><small>'+esc(when(e.at))+'</small> <b>'+esc(e.kind)+'</b> '+esc([e.item,e.worker||e.reviewer,e.model,e.state,e.text,e.reason,e.why,e.tag,e.version,e.title,e.body].filter(Boolean).join(' · ').slice(0,400))+'</div>').join('')+'</div>';
   }
   function learned(){
     const k=data.learned, a=data.assistants;
     return `<p class="sub">Success rates start at 50% and follow the record: merged or sent to you counts as success; failed tests, a sent-back review, parking or a later revert count against. They raise or lower each kind of work in the list and choose the worker.</p>
       <h4>By kind of work</h4>${k.length?'<table class="masterTable"><tr><th>Kind</th><th>Attempts</th><th>Success</th><th>Cost</th></tr>'+k.map(x=>'<tr><td>'+esc(x.kind)+'</td><td>'+x.tries+'</td><td>'+x.rate+'%</td><td>'+money(x.cost)+'</td></tr>').join('')+'</table>':'<p class="sub">No attempts yet.</p>'}
       <h4>By assistant</h4>${a.length?'<table class="masterTable"><tr><th>Assistant</th><th>Attempts</th><th>Success</th></tr>'+a.map(x=>'<tr><td>'+esc(x.id)+'</td><td>'+x.tries+'</td><td>'+x.rate+'%</td></tr>').join('')+'</table>':'<p class="sub">No attempts yet.</p>'}`;
+  }
+  // Usage is an estimate: what the tokens would cost at API prices. The CLIs run on your own
+  // sign-ins, so on a Claude or ChatGPT subscription nothing is billed.
+  const USAGE='The dollars are what the same tokens would cost at API prices. On a Claude or ChatGPT subscription nothing is billed; the limits only cap how much Master does.';
+  const usage=(spent,limit)=>'≈'+money(spent)+(limit>0?' of '+money(limit):'')+' estimated usage';
+  const NAME={claude:'Claude Code',codex:'Codex'};
+  const runs=id=>{const u=data.using?.[id];return u?esc(u.label):'default';};
+  function who(){
+    const u=data.using;if(!u)return '';
+    return 'Work: <b>'+NAME[u.worker]+'</b> · '+runs(u.worker)+(u.adapt?' (Master may switch by record)':'')+'. Review: <b>'+NAME[u.reviewer]+'</b> · '+runs(u.reviewer)+'.';
+  }
+  // A model picker and an effort picker for one assistant, from the chat pickers' lists.
+  function pick(id,modelId,effortId){
+    const s=data.settings,list=data.choices?.[id]||[],mine=s.models?.[id]||'',eff=s.efforts?.[id]||'';
+    const own=id==='codex'&&data.using?.codex?.from==='your Codex settings'?data.using.codex:null;
+    const def=own?'Your Codex default'+(data.codexOwn?.model?' ('+data.codexOwn.model+')':''):NAME[id]+' default';
+    const models=[['',def],...list.map(m=>[m.id,m.label]),...(mine&&!list.some(m=>m.id===mine)?[[mine,mine]]:[])];
+    const levels=[...new Set((mine?list.filter(m=>m.id===mine):list).flatMap(m=>m.efforts))];
+    const efforts=[['',id==='codex'&&data.codexOwn?.effort&&!mine?'Your Codex default ('+data.codexOwn.effort+')':'Default effort'],...levels.map(e=>[e,e]),...(eff&&!levels.includes(eff)?[[eff,eff]]:[])];
+    const opt=(v,o)=>o.map(([k,l])=>'<option value="'+esc(k)+'" '+(k===v?'selected':'')+'>'+esc(l)+'</option>').join('');
+    return '<select id="'+modelId+'">'+opt(mine,models)+'</select> <select id="'+effortId+'" title="Effort">'+opt(eff,efforts)+'</select>'+(data.choices?'':' <small>Loading the model lists…</small>');
   }
   function settings(){
     const s=data.settings, sel=(id,v,opts)=>'<select id="'+id+'">'+opts.map(([k,l])=>'<option value="'+k+'" '+(k===v?'selected':'')+'>'+esc(l)+'</option>').join('')+'</select>';
@@ -81,8 +103,11 @@ const masterUI=(()=>{
       <label>Repository ${btn('masterRepo','folder',s.repo?esc(s.repo):'Choose folder','outline','The git clone of Maxwell that Master improves')}</label>
       <label>Worker ${sel('msWorker',s.worker,who)}</label><label>Reviewer ${sel('msReviewer',s.reviewer,who)}</label>
       <small>The reviewer is always the other assistant when both are set up, so no one reviews their own work.</small>
-      <label>Claude Code model <input id="msModelClaude" value="${esc(s.models.claude)}" placeholder="default"></label><label>Codex model <input id="msModelCodex" value="${esc(s.models.codex)}" placeholder="default"></label>
-      <label>Daily budget (US$) ${n('msDaily',s.budget.dailyUsd,0,1000,0.5)}</label><label>Per task (US$) ${n('msTask',s.budget.perTaskUsd,0,200,0.5)}</label>
+      <label class="inline"><input type="checkbox" id="msAdapt" ${s.adapt!==false?'checked':''}> Let Master switch to the other assistant when its record for that kind of work is better, and try it now and then (Learned page)</label>
+      <label>Claude Code model and effort ${pick('claude','msModelClaude','msEffortClaude')}</label>
+      <label>Codex model and effort ${pick('codex','msModelCodex','msEffortCodex')}</label>
+      <small>Both run on your own sign-ins, as in chats. ${esc(USAGE)}</small>
+      <label>Daily usage limit (US$ at API prices, 0 = none) ${n('msDaily',s.budget.dailyUsd,0,1000,0.5)}</label><label>Per task (US$ at API prices, 0 = none) ${n('msTask',s.budget.perTaskUsd,0,200,0.5)}</label>
       <label>Tasks per day ${n('msTasks',s.budget.tasksPerDay,0,200)}</label><label>Pause after failures in a row ${n('msFails',s.budget.failuresInARow,1,20)}</label>
       <label>Minutes per task ${n('msMinutes',s.taskMinutes,5,240)}</label><label>Rest between tasks (minutes) ${n('msPause',s.pauseMinutes,1,1440)}</label>
       <label>Working hours ${n('msFrom',s.schedule.from,0,23)} to ${n('msTo',s.schedule.to,1,24)}</label>
@@ -96,7 +121,7 @@ const masterUI=(()=>{
   }
   function collect(){
     const v=id=>$('#'+id)?.value, on=id=>!!$('#'+id)?.checked;
-    return {worker:v('msWorker'),reviewer:v('msReviewer'),models:{claude:v('msModelClaude'),codex:v('msModelCodex')},
+    return {worker:v('msWorker'),reviewer:v('msReviewer'),models:{claude:v('msModelClaude'),codex:v('msModelCodex')},efforts:{claude:v('msEffortClaude'),codex:v('msEffortCodex')},adapt:on('msAdapt'),
       budget:{dailyUsd:+v('msDaily'),perTaskUsd:+v('msTask'),tasksPerDay:+v('msTasks'),failuresInARow:+v('msFails')},
       taskMinutes:+v('msMinutes'),pauseMinutes:+v('msPause'),schedule:{from:+v('msFrom'),to:+v('msTo'),days:[...document.querySelectorAll('.msDay:checked')].map(x=>+x.value)},
       ci:{beforeMerge:on('msCi'),systems:[...document.querySelectorAll('.msSys:checked')].map(x=>x.value)},
@@ -128,7 +153,9 @@ const masterUI=(()=>{
       if(tab==='settings'&&arg!=='settings'&&pristine!==null&&JSON.stringify(collect())!==pristine){
         data=await call('masterSettings',collect());sync(data);done='Master settings saved';
       }
-      tab=arg;confirm='';draw();if(done)say(done);return;
+      tab=arg;confirm='';draw();if(done)say(done);
+      if(tab==='settings'&&!data.choices){data=await call('masterModels');if(tab==='settings')draw();}
+      return;
     }
     if(op==='masterApprove'){
       if(confirm!=='approve'){confirm='approve';return draw();}
