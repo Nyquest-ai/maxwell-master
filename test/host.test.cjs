@@ -550,6 +550,23 @@ test('import commits only the selected chat, excludes hidden data and never send
   assert.equal(calls.length, 0);
 });
 
+test('an exported Markdown chat imports as its turns, and the next reply gets each turn in full', async t => {
+  const { cmd, file, dialog, calls, open } = fixture(t);
+  const text = '# Plan work\n\n## Pinned notes\n\nStay on main.\n\n## You\n\nFirst question\n\n## Claude\n\nFirst answer\n\n## What I found\n\nDetail one\n\n## You\n\nSecond question\n\n## Codex\n\nSecond answer\n';
+  dialog.importFile = async () => file('Maxwell conversation.md', text);
+  const [choice] = await cmd('pick');
+  assert.deepEqual([choice.title, choice.count, choice.first], ['Plan work', 2, 'First question']);
+  const imported = await cmd('import', { index: 0 });
+  assert.deepEqual(imported.chat.turns.map(t => [t.question, t.id]), [['First question', 'claude'], ['Second question', 'codex']]);
+  assert.equal(imported.chat.notes, 'Stay on main.');
+  const p = await open().preview('Continue.');
+  assert.match(p.prompt, /Turn 1 • You\nFirst question\nClaude\nFirst answer\n\n## What I found\n\nDetail one/);
+  assert.match(p.prompt, /Turn 2 • You\nSecond question\nCodex\nSecond answer/);
+  assert.match(p.prompt, /Pinned by the user\nStay on main\./);
+  assert.doesNotMatch(p.prompt, /Imported transcript|Excerpts of earlier turns/);
+  assert.equal(calls.length, 0);
+});
+
 test('vault failure prevents dispatch and leaves the previous state readable', async t => {
   const { vault, cmd, open, send, calls } = fixture(t);
   await cmd('scan');

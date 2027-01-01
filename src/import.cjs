@@ -314,6 +314,59 @@ function session(text) {
   return parser.result();
 }
 
+// Text transcripts laid out as a conversation become real turns: Maxwell's own Markdown
+// export (# title, ## You, ## <assistant>, ## Pinned notes, ## File snapshot · name), the
+// same with User/Assistant headings, and ChatGPT's copied text ("You said:" / "ChatGPT
+// said:"). Only those exact headings split turns; any other heading, and anything inside a
+// code fence, is part of the text. Without both a question and an answer it stays one block.
+function speakers() {
+  const ids = new Map();
+  for (const [id, label] of Object.entries(require('./core.cjs').labels)) ids.set(label.toLowerCase(), id);
+  for (const [name, id] of [['assistant', 'imported'], ['ai', 'imported'], ['chatgpt', 'chatgpt'], ['claude', 'claude'], ['gemini', 'gemini'], ['grok', 'grok'], ['copilot', 'imported']]) if (!ids.has(name)) ids.set(name, id);
+  return ids;
+}
+const USER = /^(you|user|human|me)$/i;
+function heading(line, ids) {
+  let m = /^#{2,3}\s+(.+?)\s*#*\s*$/.exec(line);
+  if (m) {
+    const name = m[1].replace(/\s+\(pasted\)$/i, '');
+    if (USER.test(name)) return { role: 'user' };
+    if (name === 'Pinned notes') return { kind: 'notes' };
+    const file = /^File snapshot · (.+)$/.exec(name);
+    if (file) return { kind: 'file', name: file[1] };
+    const id = ids.get(name.toLowerCase());
+    return id ? { role: 'assistant', id } : null;
+  }
+  m = /^(You|ChatGPT|Claude|Gemini|Grok|Copilot) said:\s*$/.exec(line);
+  if (m) return m[1] === 'You' ? { role: 'user' } : { role: 'assistant', id: ids.get(m[1].toLowerCase()) || 'imported' };
+  return null;
+}
+function textTranscript(input, fallbackTitle) {
+  const ids = speakers(), blocks = [];
+  let fence = '', title = '', cur = null;
+  for (const line of input.split(/\r?\n/)) {
+    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (mark && (!fence || (mark[0] === fence[0] && mark.length >= fence.length && !line.trim().slice(mark.length).trim()))) {
+      fence = fence ? '' : mark;
+    } else if (!fence) {
+      const head = heading(line, ids);
+      if (head) { blocks.push(cur = { ...head, lines: [] }); continue; }
+      if (!cur && !title && /^#\s+\S/.test(line)) { title = line.replace(/^#\s+/, '').trim(); continue; }
+    }
+    if (cur) cur.lines.push(line);
+  }
+  const text = b => b.lines.join('\n').trim();
+  const said = blocks.filter(b => b.role);
+  if (!said.some(b => b.role === 'user' && text(b)) || !said.some(b => b.role === 'assistant' && text(b))) return null;
+  const chat = conversation(title || fallbackTitle, said.map(b => ({ role: b.role, text: text(b), id: b.id || 'imported' })));
+  if (!chat) return null;
+  const notes = blocks.filter(b => b.kind === 'notes').map(text).filter(Boolean).join('\n\n');
+  if (notes) chat.notes = notes.slice(0, 8000);
+  // A file snapshot's text stays in the chat as a reference turn rather than being dropped.
+  for (const b of blocks.filter(b => b.kind === 'file' && text(b))) chat.turns.push({ question: 'File snapshot · ' + b.name, answer: text(b), id: 'imported', at: Date.now() });
+  return chat;
+}
+
 function parseChats(text, filename = '') {
   const input = string(text).trim();
   if (!input || input.includes('\0')) throw Error('Choose a nonempty UTF-8 text file.');
@@ -323,7 +376,7 @@ function parseChats(text, filename = '') {
   else {
     if (filename && !/\.(md|markdown|txt)$/i.test(filename)) unsupported();
     const name = string(filename).split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
-    chats = [{ title: name.slice(0, 100) || 'Imported transcript',
+    chats = [textTranscript(input, name) || { title: name.slice(0, 100) || 'Imported transcript',
       turns: [{ question: 'Imported transcript', answer: input, id: 'imported', at: Date.now() }] }];
   }
   const visibleChats = chats.filter(Boolean);

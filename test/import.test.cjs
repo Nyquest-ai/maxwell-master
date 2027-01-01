@@ -118,3 +118,32 @@ test('Malformed JSON, unrecognized content, tool-only sessions and ambiguous bra
   fail(() => log([{ type: 'session_meta', payload: { source: { subagent: 'helper' } } }]));
   fail(() => log([{ type: 'response_item', payload: { role: 'user', content: 'secret' } }]));
 });
+
+test('A Maxwell Markdown export comes back as its turns, assistants, pinned notes and file snapshots', () => {
+  const { markdown } = require('../src/core.cjs');
+  const turns = [
+    { question: 'Plan the release', answer: 'Here is the plan.\n\n## What I found\n\nTwo bugs.\n\n```md\n## You\nnot a turn: inside a code fence\n```', id: 'claude' },
+    { question: 'Ship it', answer: 'Shipped.', id: 'codex' },
+    { question: 'And the docs?', answer: 'Updated.', id: 'claude' }
+  ];
+  const text = markdown({ title: 'Release work', notes: 'Stay on main.', turns, files: [{ name: 'PLAN.md', text: '# Plan\n\n- ship' }] });
+  const [chat] = parseChats(text, 'C:\\Users\\x\\Downloads\\Maxwell conversation.md');
+  assert.equal(chat.title, 'Release work');
+  assert.deepEqual(chat.turns.slice(0, 3).map(t => [t.question, t.answer, t.id]), turns.map(t => [t.question, t.answer, t.id]));
+  assert.equal(chat.notes, 'Stay on main.');
+  assert.deepEqual([chat.turns[3].question, chat.turns[3].answer, chat.turns[3].id], ['File snapshot · PLAN.md', '# Plan\n\n- ship', 'imported']);
+  assert.equal(chat.turns.length, 4);
+});
+
+test('Other conversation layouts split into turns; loose text and other headings stay as they are', () => {
+  const chatgpt = parseChats('You said:\nWhat is 2+2?\nChatGPT said:\n4.\nYou said:\nAnd 3+3?\nChatGPT said:\n6.', 'copied.txt')[0];
+  assert.deepEqual(chatgpt.turns.map(t => [t.question, t.answer, t.id]), [['What is 2+2?', '4.', 'chatgpt'], ['And 3+3?', '6.', 'chatgpt']]);
+  assert.equal(chatgpt.title, 'copied');
+  const generic = parseChats('## User\n\nHi\n\n## Assistant\n\nHello\n\n### Details\n\nmore', 'chat.md')[0];
+  assert.deepEqual(generic.turns.map(t => [t.question, t.answer, t.id]), [['Hi', 'Hello\n\n### Details\n\nmore', 'imported']]);
+  // A question with no answer, or headings that are not speakers, are not a conversation.
+  assert.equal(parseChats('## You\n\nonly a question', 'q.md')[0].turns[0].question, 'Imported transcript');
+  assert.equal(parseChats('# Notes\n\n## Summary\n\ntext\n\n## Claude\n\n', 'n.md')[0].turns[0].question, 'Imported transcript');
+  const fenced = '```\n## You\nHi\n## Claude\nHello\n```';
+  assert.equal(parseChats(fenced, 'f.md')[0].turns[0].answer, fenced, 'headings inside a code fence are text');
+});
