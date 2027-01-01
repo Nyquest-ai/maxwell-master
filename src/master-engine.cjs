@@ -28,7 +28,9 @@ const DEFAULTS = Object.freeze({
   ci: { systems: ['windows', 'linux', 'mac-intel'], beforeMerge: true },
   release: { after: 3 }, issues: true, digestHour: 18,
   // Windows, the installed copy: download newer Master previews and install them when idle.
-  autoUpdate: true
+  autoUpdate: true,
+  // Settings written from rc.9 on: their dollar limits are the maintainer's own (subscriptionLimits).
+  budgetV: 2
 });
 
 function check(ok, message) { if (!ok) throw Error(message); }
@@ -57,7 +59,7 @@ function checkSettings(input, old = DEFAULTS) {
     s.efforts = { claude: level('claude', v.efforts.claude), codex: level('codex', v.efforts.codex) };
   }
   if (v.adapt !== undefined) s.adapt = v.adapt !== false;
-  if (v.budget) s.budget = { dailyUsd: num(v.budget.dailyUsd, 0, 1000, 20), perTaskUsd: num(v.budget.perTaskUsd, 0, 200, 4),
+  if (v.budget) s.budget = { dailyUsd: num(v.budget.dailyUsd, 0, 1000, 0), perTaskUsd: num(v.budget.perTaskUsd, 0, 200, 0),
     tasksPerDay: Math.round(num(v.budget.tasksPerDay, 0, 200, 12)), failuresInARow: Math.round(num(v.budget.failuresInARow, 1, 20, 3)) };
   if (v.taskMinutes !== undefined) s.taskMinutes = Math.round(num(v.taskMinutes, 5, 240, 45));
   if (v.pauseMinutes !== undefined) s.pauseMinutes = Math.round(num(v.pauseMinutes, 1, 1440, 10));
@@ -76,6 +78,15 @@ function checkSettings(input, old = DEFAULTS) {
   if (v.digestHour !== undefined) s.digestHour = Math.round(num(v.digestHour, 0, 23, 18));
   if (v.autoUpdate !== undefined) s.autoUpdate = v.autoUpdate !== false;
   return s;
+}
+
+// Settings saved before rc.9 with the old dollar defaults ($20 a day, $4 a task) lose them:
+// on subscriptions they only stopped the loop. A limit you chose yourself stays, and once
+// settings are saved again (budgetV: 2) the numbers are yours.
+function subscriptionLimits(saved) {
+  const b = saved?.budget;
+  if (!b || saved.budgetV === 2 || b.dailyUsd !== 20 || b.perTaskUsd !== 4) return saved;
+  return { ...saved, budget: { ...b, dailyUsd: 0, perTaskUsd: 0 } };
 }
 
 // Inside working hours? The window may wrap past midnight (22 to 6).
@@ -138,7 +149,7 @@ class MasterEngine {
     this.root = path.join(dir, 'master');
     this.files = { settings: path.join(this.root, 'settings.json'), state: path.join(this.root, 'state.json'), log: path.join(this.root, 'log.jsonl') };
     this.deps = { git: mgit, agents, release, localTests, discover: () => require('./cli.cjs').discover(), now: Date.now, wait: ms => new Promise(r => setTimeout(r, ms)), ...deps };
-    this.settings = checkSettings(readJson(this.files.settings, {}), DEFAULTS);
+    this.settings = checkSettings(subscriptionLimits(readJson(this.files.settings, {})), DEFAULTS);
     this.state = { status: 'off', step: '', item: '', reason: '', spent: { day: day(), today: 0, tasksToday: 0, failuresInARow: 0 }, release: null, digest: '', ...readJson(this.files.state, {}) };
     if (['running', 'stopping'].includes(this.state.status)) this.state.status = 'off';
     this.backlog = new Backlog({ file: path.join(this.root, 'backlog.json') });
@@ -364,6 +375,25 @@ class MasterEngine {
       this.state.spent = { ...this.state.spent, ...result.spent };
       this.log('cycle', { state: result.state, item: result.item ? this.backlog.get(result.item)?.title : '', reason: result.reason || '' });
       if (result.state === 'parked') { const it = this.backlog.get(result.item); if (it?._wt) await this.deps.git.remove(this.settings.repo, it._wt.dir).catch(() => {}); }
+      // A day's limit waits for tomorrow and a plan limit for its reset, instead of stopping
+      // the loop until someone presses Start (rc.9).
+      if (result.state === 'paused' && result.wait === 'tomorrow') {
+        const next = new Date(this.deps.now()); next.setHours(24, 1, 0, 0);
+        this.set('running', { step: result.reason + ' Continuing tomorrow.', item: '', reason: '' });
+        this.log('waiting', { reason: result.reason, until: next.getTime() });
+        await this.sleep(next.getTime() - this.deps.now());
+        continue;
+      }
+      if (result.state === 'limited') {
+        const it = this.backlog.get(result.item);
+        if (it?._wt) await this.deps.git.remove(this.settings.repo, it._wt.dir).catch(() => {});
+        // Without a reset time, look again in 30 minutes; never sleep past 8 hours on a guess.
+        const until = Math.min(result.until || this.deps.now() + 30 * MINUTE, this.deps.now() + 8 * 60 * MINUTE);
+        const at = new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        this.set('running', { step: result.reason + ' Trying again at ' + at + '.', item: '', reason: '' });
+        await this.sleep(Math.max(MINUTE, until - this.deps.now()));
+        continue;
+      }
       if (result.state === 'paused') { this.set('paused', { reason: result.reason, step: '', item: '' }); this.alert('Master paused', result.reason); return; }
       if (result.state === 'stopped') break;
       await this.releaseTrain().catch(e => this.log('error', { text: 'Release: ' + e.message }));
@@ -499,7 +529,7 @@ class MasterEngine {
     const c = this.backlog.counts();
     const text = ['Maxwell Master, last 24 hours:', n('merged') + ' merged into next, ' + done.filter(e => e.kind === 'cycle' && e.state === 'waiting').length + ' waiting for you, ' +
       done.filter(e => e.kind === 'cycle' && e.state === 'parked').length + ' parked, ' + n('rerun') + ' GitHub re-runs.',
-      'Spent today: $' + this.state.spent.today.toFixed(2) + ' of $' + this.settings.budget.dailyUsd + ' (' + this.state.spent.tasksToday + ' tasks).',
+      'Estimated usage today: $' + this.state.spent.today.toFixed(2) + (this.settings.budget.dailyUsd > 0 ? ' of $' + this.settings.budget.dailyUsd : '') + ' at API prices (' + this.state.spent.tasksToday + ' tasks).',
       'Backlog: ' + c.ready + ' ready, ' + c.proposed + ' proposed, ' + c.waiting + ' waiting, ' + c.merged + ' merged and not released.',
       this.state.release ? 'Release ' + this.state.release.version + ': ' + this.state.release.status + '.' : ''].filter(Boolean).join('\n');
     this.state.digest = text;

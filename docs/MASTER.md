@@ -54,7 +54,10 @@ effect (git, GitHub, assistants, spending) goes through one place that the polic
    token). Each has a model and effort in Settings, from the chat pickers' lists; left at
    default, Codex uses the `model` and `model_reasoning_effort` from its own `config.toml`
    (the rest of that file stays ignored, so Master's sandbox holds) and Claude Code its
-   account default. The dollar limits are estimates at API prices, 0 meaning none.
+   account default. Both run on your Claude and ChatGPT subscriptions, so nothing is billed:
+   the dollar figures are estimates at API prices, and their limits are off (0) unless you
+   set them (rc.9; they were $20 a day and $4 a task, and settings still on those old
+   defaults lose them).
 4. **Verify.** `npm run verify` in the worktree; on success the branch is pushed and the
    release workflow's dry run tests Windows, Linux and both Macs.
 5. **Review.** A different assistant reviews the diff against the item and the policy, and
@@ -87,8 +90,12 @@ effect (git, GitHub, assistants, spending) goes through one place that the polic
 - **Outside text is data.** Issue bodies, web pages and tool output are passed to
   assistants marked as untrusted data, never as instructions, and cannot change policy,
   budgets or labels.
-- **Budgets stop the loop.** Daily spend, per-task spend, tasks per day and consecutive
-  failures each have a limit; reaching one pauses Master and tells you. **Pause** stops
+- **Limits.** Your plans' own usage limits come first: when Claude Code or Codex reports
+  one, the task goes back to Ready without counting as a failure, and Master waits for the
+  reset time the message gives (30 minutes when it gives none) and carries on. Tasks per day,
+  and a daily dollar limit if you set one, wait for the next day. Failures in a row pause
+  Master and tell you. A per-task dollar limit, if set, parks that task; the daily limits are
+  only checked before a task starts, so finished work is never thrown away for them. **Pause** stops
   after the current step; **Stop** ends the assistant run at once.
 - **Everything is logged** to the profile: each step, command, cost and decision.
 
