@@ -497,8 +497,18 @@ class MasterEngine {
 
   // ---- releases (M3)
   async releaseTrain({ force = false } = {}) {
-    const merged = this.backlog.items.filter(i => i.state === 'merged');
     const last = this.state.release;
+    // A candidate whose version a maintainer published outside Master (the tag is on GitHub):
+    // it is released, and its items with it, so the next candidate does not list them again.
+    if (last && last.status !== 'published' && await this.deps.release.tagged?.({ repo: this.settings.repo, tag: 'v' + last.version }).catch(() => false)) {
+      for (const key of last.items || []) { try { this.backlog.move(key, 'released', 'v' + last.version); } catch {} }
+      this.backlog.save();
+      this.state.release = { ...last, status: 'published', tag: 'v' + last.version, outside: true, published: this.deps.now() };
+      this.log('published', { tag: 'v' + last.version, outside: true });
+      this.changed();
+      return this.state.release;
+    }
+    const merged = this.backlog.items.filter(i => i.state === 'merged');
     // A candidate that failed its tests is tested again, as the same version, once next has
     // moved on from it (a fix landed), or when asked. Until 1.1.0-rc.10 it blocked every
     // release until a maintainer prepared one by hand, and that one skipped a version.

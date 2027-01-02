@@ -520,7 +520,9 @@ test('engine: a failed candidate is tested again once next moves on, and a UI te
   let head = 'a'.repeat(40);
   const seen = [];
   const { e, dir } = engine(t, {});
+  let tags = '';
   e.deps.release = {
+    tagged: async ({ tag }) => tags.includes(tag),
     nextHead: async () => head,
     candidate: async o => { seen.push(o); return { version: '1.2.1', commit: head, again: true, ok: true, checks: { windows: true, linux: true, 'mac-intel': true, 'mac-arm': true }, url: 'https://github.com/x/y/actions/runs/9',
       items: o.previous.items, reruns: [{ why: 'UI test viewer-smoke failed; running the failed jobs again once', tests: ['viewer-smoke'] }] }; },
@@ -547,6 +549,18 @@ test('engine: a failed candidate is tested again once next moves on, and a UI te
   head = 'c'.repeat(40);
   assert.equal(await e.releaseTrain(), null);
   assert.equal(seen.length, 1);
+  // Published outside Master (v1.2.1 is on GitHub): released, with its items, and nothing is prepared.
+  e.backlog.add({ kind: 'coverage', ref: 'a', title: 'Raise coverage of a', state: 'ready' });
+  const key = e.backlog.items.find(i => i.title === 'Raise coverage of a').key;
+  for (const to of ['working', 'verifying', 'reviewing', 'merged']) e.backlog.move(key, to);
+  e.state.release.items = [key];
+  tags = 'v1.2.1';
+  const out = await e.releaseTrain();
+  assert.equal(out.status, 'published');
+  assert.equal(out.tag, 'v1.2.1');
+  assert.equal(e.backlog.get(key).state, 'released');
+  assert.equal(seen.length, 1);
+  assert.equal(await e.releaseTrain(), null, 'nothing merged is left to release');
 });
 
 test('engine: task folders sit beside the repository, never in Master’s profile, and the old ones are cleared', async t => {

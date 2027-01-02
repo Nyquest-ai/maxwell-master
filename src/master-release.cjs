@@ -117,6 +117,11 @@ async function candidate({ repo, root, items, systems, previous = null, date = n
   return { version: to, from, commit, again, checks: tested.checks, ok: tested.ok, url: tested.url, reruns: tested.reruns, detail: tested.detail, items: keys };
 }
 
+// True when GitHub has the tag, for example v1.2.1 published outside Master.
+async function tagged({ repo, tag, run = git }) {
+  return String(await run(['ls-remote', '--tags', 'origin', 'refs/tags/' + tag], { cwd: repo })).trim() !== '';
+}
+
 // The commit next is at on GitHub now.
 async function nextHead({ repo, run = git }) {
   const out = String(await run(['ls-remote', 'origin', 'refs/heads/' + mgit.NEXT], { cwd: repo })).trim();
@@ -140,4 +145,4 @@ async function publish({ repo, release, run = git }) {
   return tag;
 }
 
-module.exports = { nextVersion, releaseFiles, candidate, nextHead, publish };
+module.exports = { nextVersion, releaseFiles, candidate, tagged, nextHead, publish };
