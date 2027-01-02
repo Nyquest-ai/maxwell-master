@@ -117,6 +117,28 @@ async function candidate({ repo, root, items, systems, previous = null, date = n
   return { version: to, from, commit, again, checks: tested.checks, ok: tested.ok, url: tested.url, reruns: tested.reruns, detail: tested.detail, items: keys };
 }
 
+// The release workflow run GitHub started for a pushed tag (the newest), or null.
+async function releaseRun({ repo, tag, run = mgit.gh }) {
+  const list = JSON.parse(await run(['run', 'list', '--workflow', 'release.yml', '--branch', tag, '--event', 'push', '--limit', '1', '--json', 'databaseId,status,conclusion,url'], { cwd: repo }) || '[]');
+  return list[0] || null;
+}
+// The files on the GitHub Release for a tag, or null when there is no release.
+async function releaseAssets({ repo, tag, run = mgit.gh }) {
+  try { return JSON.parse(await run(['release', 'view', tag, '--json', 'assets,url'], { cwd: repo })); }
+  catch (error) { if (/release not found|not found/i.test(String(error.message || error))) return null; throw error; }
+}
+// A maintainer-approved release fixed this issue: say so on GitHub and close it. Only the
+// version and the release link are written. Returns false when the issue was already closed.
+async function closeIssue({ repo, number, version, url, run = mgit.gh }) {
+  check(Number.isInteger(number) && number > 0, 'Not an issue number.');
+  check(/^\d+\.\d+\.\d+$/.test(String(version)), 'Not a version.');
+  const issue = JSON.parse(await run(['issue', 'view', String(number), '--json', 'state'], { cwd: repo }));
+  if (issue.state !== 'OPEN') return false;
+  const body = 'Fixed in Maxwell ' + version + (url ? ': ' + url : '.') + '\n\nThanks for the report. If it still happens in ' + version + ', reopen this issue and say what you see.';
+  await run(['issue', 'close', String(number), '--reason', 'completed', '--comment', body], { cwd: repo });
+  return true;
+}
+
 // True when GitHub has the tag, for example v1.2.1 published outside Master.
 async function tagged({ repo, tag, run = git }) {
   return String(await run(['ls-remote', '--tags', 'origin', 'refs/tags/' + tag], { cwd: repo })).trim() !== '';
@@ -145,4 +167,4 @@ async function publish({ repo, release, run = git }) {
   return tag;
 }
 
-module.exports = { nextVersion, releaseFiles, candidate, tagged, nextHead, publish };
+module.exports = { nextVersion, releaseFiles, candidate, tagged, nextHead, releaseRun, releaseAssets, closeIssue, publish };

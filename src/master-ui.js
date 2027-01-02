@@ -45,7 +45,9 @@ const masterUI=(()=>{
     const rel=!r?'<p class="sub">No release candidate yet. Master prepares one after '+data.settings.release.after+' merged changes.</p>':
       `<div class="masterCard"><b>Maxwell ${esc(r.version)}</b> · ${esc(r.status)}<br><small>${(r.items||[]).length} changes · commit ${esc(String(r.commit).slice(0,10))}</small>
        <br><small>Tests: ${Object.entries(r.checks||{}).map(([s,ok])=>esc(s)+' '+(ok===true?'passed':ok===false?'failed':'not run')).join(', ')}</small>
-       ${r.url?'<br>'+btn('openExternal','external','Test run and builds on GitHub','link','',r.url):''}
+       ${r.status==='publishing'?'<br><small>Tagged '+esc(r.tag)+'. GitHub is building, testing and publishing it; Master follows the run'+(r.rerun?' (running the failed jobs again once)':'')+'.</small>':''}
+       ${r.status==='publish failed'?'<br><small>GitHub’s release run for '+esc(r.tag)+' failed, so nothing new is published. Re-run it on GitHub once the cause is fixed; Master picks up a run that passes.</small>':''}
+       ${r.url?'<br>'+btn('openExternal','external',r.status==='published'?'Release on GitHub':'Test run and builds on GitHub','link','',r.url):''}
        ${r.status==='awaiting approval'?'<div class="row masterApprove">'+btn('masterApprove','check',confirm==='approve'?'Publish '+esc(r.version)+' to everyone: click again':'Approve and publish','primary','Moves main to this commit and tags v'+r.version+'; GitHub builds and publishes it')+'</div>':''}</div>`;
     // The installed copy on Windows downloads a newer preview and installs it itself when idle;
     // elsewhere Master links the release.
@@ -115,6 +117,7 @@ const masterUI=(()=>{
       <label class="inline"><input type="checkbox" id="msCi" ${s.ci.beforeMerge?'checked':''}> Test on GitHub before merging (${['windows','linux','mac-intel','mac-arm'].map(x=>'<label class="inline"><input type="checkbox" class="msSys" value="'+x+'" '+(s.ci.systems.includes(x)?'checked':'')+' '+(['windows','linux','mac-intel'].includes(x)?'disabled':'')+'> '+x+'</label>').join(' ')})</label>
       <label>Release candidate after merged changes ${n('msAfter',s.release.after,1,50)}</label>
       <label class="inline"><input type="checkbox" id="msIssues" ${s.issues?'checked':''}> Read open GitHub issues (as proposals; label one master:ok to approve it)</label>
+      <label class="inline"><input type="checkbox" id="msCloseIssues" ${s.closeIssues!==false?'checked':''}> Close fixed issues once the release is on GitHub, with a reply saying which version fixed them</label>
       <label>Daily digest at hour ${n('msDigest',s.digestHour,0,23)}</label>
       <label class="inline"><input type="checkbox" id="msAutoUpdate" ${s.autoUpdate!==false?'checked':''}> Update Maxwell Master itself (Windows: downloads new previews and installs them when Master is idle)</label>
       <small>Stable releases always wait for your approval. Changes to protected files (updater, installer, release tools, permissions, workflows, dependencies, Master's own rules) always become pull requests.</small></div>`;
@@ -125,7 +128,7 @@ const masterUI=(()=>{
       budget:{dailyUsd:+v('msDaily'),perTaskUsd:+v('msTask'),tasksPerDay:+v('msTasks'),failuresInARow:+v('msFails')},
       taskMinutes:+v('msMinutes'),pauseMinutes:+v('msPause'),schedule:{from:+v('msFrom'),to:+v('msTo'),days:[...document.querySelectorAll('.msDay:checked')].map(x=>+x.value)},
       ci:{beforeMerge:on('msCi'),systems:[...document.querySelectorAll('.msSys:checked')].map(x=>x.value)},
-      release:{after:+v('msAfter')},issues:on('msIssues'),digestHour:+v('msDigest'),autoUpdate:on('msAutoUpdate')};
+      release:{after:+v('msAfter')},issues:on('msIssues'),closeIssues:on('msCloseIssues'),digestHour:+v('msDigest'),autoUpdate:on('msAutoUpdate')};
   }
   function draw(){
     if(!data)return;
