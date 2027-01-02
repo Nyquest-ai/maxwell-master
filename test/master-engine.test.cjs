@@ -631,6 +631,25 @@ test('engine: issues fixed in a published release get a reply saying which versi
   assert.equal(await e.closeFixedIssues(), 0, 'the setting turns it off');
 });
 
+test('engine: work waiting as a pull request is merged or parked when that happens on GitHub', async t => {
+  const { e, dir } = engine(t);
+  e.settings = checkSettings({ repo: dir }, e.settings);
+  const states = { 'https://github.com/x/y/pull/7': 'MERGED', 'https://github.com/x/y/pull/8': 'CLOSED', 'https://github.com/x/y/pull/9': 'OPEN' };
+  e.deps.git.gh = async args => JSON.stringify({ state: states[args[2]] });
+  const waiting = (n) => {
+    const { item } = e.backlog.add({ kind: 'flaky-test', ref: 'w' + n, title: 'Wait ' + n, state: 'ready' });
+    for (const s of ['working', 'verifying', 'reviewing', 'waiting']) e.backlog.move(item.key, s);
+    item.pr = 'https://github.com/x/y/pull/' + n;
+    return item;
+  };
+  const [a, b, c] = [waiting(7), waiting(8), waiting(9)];
+  assert.equal(await e.followPullRequests(), 2);
+  assert.equal(a.state, 'merged', 'merged on GitHub: in the next release');
+  assert.equal(b.state, 'parked');
+  assert.equal(c.state, 'waiting');
+  assert.equal(await e.followPullRequests(), 0);
+});
+
 test('release: closing an issue replies with the version and release link, and leaves a closed one alone', async () => {
   const calls = [];
   let state = 'OPEN';

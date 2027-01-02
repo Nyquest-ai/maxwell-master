@@ -406,6 +406,7 @@ class MasterEngine {
       if (result.state === 'paused') { this.set('paused', { reason: result.reason, step: '', item: '' }); this.alert('Master paused', result.reason); return; }
       if (result.state === 'stopped') break;
       await this.followRelease().catch(e => this.log('error', { text: 'Release run: ' + e.message }));
+      await this.followPullRequests().catch(e => this.log('error', { text: 'Pull requests: ' + e.message }));
       await this.closeFixedIssues().catch(e => this.log('error', { text: 'Closing fixed issues: ' + e.message }));
       await this.releaseTrain().catch(e => this.log('error', { text: 'Release: ' + e.message }));
       this.set('running', { step: result.state === 'idle' ? 'Nothing ready; waiting for new work' : 'Resting between tasks', item: '' });
@@ -609,6 +610,23 @@ class MasterEngine {
     this.alert('Maxwell ' + r.version + ' is published', names.length + ' files on GitHub' + (names.some(n => /mac-arm64/.test(n)) ? '' : '; the Apple silicon disk image is added when its build finishes') + '.');
     await this.closeFixedIssues().catch(e => this.log('error', { text: 'Closing fixed issues: ' + e.message }));
     return this.state.release;
+  }
+
+  // Work waiting for a maintainer as a pull request: merged on GitHub, it is merged here and
+  // goes into the next release; closed without merging, it is parked. Until 1.1.0-rc.11 it
+  // stayed under "Needs you" until moved by hand, whatever happened on GitHub.
+  async followPullRequests() {
+    let moved = 0;
+    for (const item of this.backlog.items.filter(i => i.state === 'waiting' && /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(i.pr || ''))) {
+      const pr = JSON.parse(await this.deps.git.gh(['pr', 'view', item.pr, '--json', 'state'], { cwd: this.settings.repo }));
+      if (pr.state === 'MERGED') this.backlog.move(item.key, 'merged', 'Pull request merged on GitHub');
+      else if (pr.state === 'CLOSED') this.backlog.move(item.key, 'parked', 'Pull request closed on GitHub without merging');
+      else continue;
+      moved++;
+      this.log('note', { text: item.title.slice(0, 120) + ': pull request ' + pr.state.toLowerCase() + ' on GitHub' });
+    }
+    if (moved) { this.backlog.save(); this.changed(); }
+    return moved;
   }
 
   // Issues whose fix is in a published release and that are still open on GitHub.
