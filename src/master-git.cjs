@@ -8,6 +8,7 @@ const path = require('node:path');
 const childProcess = require('node:child_process');
 const { git } = require('./checkpoints.cjs');
 const policy = require('./master-policy.cjs');
+const intake = require('./master-intake.cjs');
 
 const NEXT = 'next';
 const SYSTEMS = ['windows', 'linux', 'mac-intel', 'mac-arm'];
@@ -159,8 +160,22 @@ function infraOnly(failedLog) {
   return real.length === 0;
 }
 
-// Run the release workflow as a dry run on a branch and wait. A failure that comes only from
-// GitHub's machines is re-run once, and the re-run is recorded.
+// The UI tests that failed, when they are all a failed run did: every step that failed is
+// "Packaged UI smoke tests", and at most `max` tests failed across the run's jobs. That is
+// how a race in one test shows. Anything else (unit tests, build, packaging) returns null.
+function uiTestsOnly(failedLog, { max = 2 } = {}) {
+  const rows = String(failedLog || '').split('\n').map(intake.untimed);
+  const failed = rows.filter(l => /^FAIL \S/.test(l));
+  if (!failed.length || !failed.every(l => /^FAIL Packaged UI smoke tests\b/.test(l))) return null;
+  const counts = rows.map(l => /^\s*FAILED · (\d+) of \d+ smoke tests/.exec(l)).filter(Boolean).map(m => Number(m[1]));
+  if (!counts.length || counts.reduce((a, b) => a + b, 0) > max) return null;
+  const names = intake.failedSmokes(failedLog);
+  return names.length ? names : null;
+}
+
+// Run the release workflow as a dry run on a branch and wait. One failed run is re-run once:
+// a failure that comes only from GitHub's machines, or one or two failing UI tests. A UI test
+// that then passes is returned as flaky (reruns[].tests) so Master makes fixing it work.
 async function ciRun(repo, branch, systems, { run = gh, wait = ms => new Promise(r => setTimeout(r, ms)), now = Date.now, limit = 150 * 60_000, poll = 60_000, signal } = {}) {
   check(policy.pushable(branch) || branch === NEXT, 'Not a branch Master tests: ' + branch);
   const asked = systems.filter(s => SYSTEMS.includes(s));
@@ -187,14 +202,18 @@ async function ciRun(repo, branch, systems, { run = gh, wait = ms => new Promise
     const ok = asked.filter(s => s !== 'mac-arm').every(s => checks[s] === true) && checks['mac-arm'] !== false;
     if (ok) return { ok, checks, url: view.url, id, reruns };
     const log = await run(['run', 'view', id, '--log-failed'], { cwd: repo, timeout: 300_000 }).catch(() => '');
-    if (!reruns.length && infraOnly(log)) {
-      reruns.push({ at: now(), why: (INFRA.exec(log) || [''])[0] });
-      await run(['run', 'rerun', id, '--failed'], { cwd: repo });
-      await wait(15_000);
-      continue;
+    if (!reruns.length) {
+      const machine = infraOnly(log), tests = machine ? null : uiTestsOnly(log);
+      if (machine || tests) {
+        reruns.push(machine ? { at: now(), why: (INFRA.exec(log) || [''])[0] }
+          : { at: now(), why: 'UI test ' + tests.join(', ') + ' failed; running the failed jobs again once', tests });
+        await run(['run', 'rerun', id, '--failed'], { cwd: repo });
+        await wait(15_000);
+        continue;
+      }
     }
     return { ok: false, checks, url: view.url, id, reruns, detail: lines(log).filter(l => /FAIL|✖|Error|expected|actual/.test(l)).slice(0, 40).join('\n').slice(0, 4000) };
   }
 }
 
-module.exports = { NEXT, SYSTEMS, INFRA, gh, slug, inspect, ensureNext, worktree, remove, parseNumstat, changes, commit, diffText, push, mergeNext, pullRequest, checksFromJobs, infraOnly, ciRun };
+module.exports = { NEXT, SYSTEMS, INFRA, gh, slug, inspect, ensureNext, worktree, remove, parseNumstat, changes, commit, diffText, push, mergeNext, pullRequest, checksFromJobs, infraOnly, uiTestsOnly, ciRun };

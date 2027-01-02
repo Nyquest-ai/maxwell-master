@@ -91,21 +91,41 @@ function releaseFiles(dir, { from, to, items, date }) {
 }
 
 // Prepare and test a candidate on next. steps: { run (git), ci (mgit.ciRun) } for tests.
-async function candidate({ repo, root, items, systems, date = new Date().toISOString().slice(0, 10), run = git, ci = mgit.ciRun, signal }) {
+// When next already carries a candidate that was never published (no v<version> tag on
+// GitHub), that candidate is tested again as it is now, fixes included, under the same version
+// and with the items it was prepared from (previous.items). Until 1.1.0-rc.10 a second try wrote
+// a new candidate on top: the next version up, listing the same changes twice.
+async function candidate({ repo, root, items, systems, previous = null, date = new Date().toISOString().slice(0, 10), run = git, ci = mgit.ciRun, signal }) {
   const dir = path.join(root, '_next');
   await run(['fetch', '--quiet', 'origin'], { cwd: repo });
   if (!fs.existsSync(dir)) await run(['worktree', 'add', '--force', '-B', 'master-next', dir, 'origin/' + mgit.NEXT], { cwd: repo });
   await run(['reset', '--quiet', '--hard', 'origin/' + mgit.NEXT], { cwd: dir });
   const from = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version;
-  const to = nextVersion(from, items);
-  releaseFiles(dir, { from, to, items, date });
-  await run(['add', '-A'], { cwd: dir });
-  await run(['commit', '--quiet', '-m', 'Maxwell ' + to + ': release candidate prepared by Maxwell Master'], { cwd: dir });
-  check(policy.pushable(mgit.NEXT, 'release'), 'Master may not push next.');
-  await run(['push', '--quiet', 'origin', 'HEAD:refs/heads/' + mgit.NEXT], { cwd: dir });
+  const published = String(await run(['ls-remote', '--tags', 'origin', 'refs/tags/v' + from], { cwd: repo })).trim() !== '';
+  let to = from, keys = previous?.version === from && previous.items?.length ? previous.items : items.map(i => i.key), again = !published;
+  if (published) {
+    to = nextVersion(from, items);
+    releaseFiles(dir, { from, to, items, date });
+    await run(['add', '-A'], { cwd: dir });
+    await run(['commit', '--quiet', '-m', 'Maxwell ' + to + ': release candidate prepared by Maxwell Master'], { cwd: dir });
+    check(policy.pushable(mgit.NEXT, 'release'), 'Master may not push next.');
+    await run(['push', '--quiet', 'origin', 'HEAD:refs/heads/' + mgit.NEXT], { cwd: dir });
+    keys = items.map(i => i.key);
+  }
   const commit = (await run(['rev-parse', 'HEAD'], { cwd: dir })).trim();
   const tested = await ci(repo, mgit.NEXT, systems, { signal });
-  return { version: to, from, commit, checks: tested.checks, ok: tested.ok, url: tested.url, reruns: tested.reruns, detail: tested.detail, items: items.map(i => i.key) };
+  return { version: to, from, commit, again, checks: tested.checks, ok: tested.ok, url: tested.url, reruns: tested.reruns, detail: tested.detail, items: keys };
+}
+
+// True when GitHub has the tag, for example v1.2.1 published outside Master.
+async function tagged({ repo, tag, run = git }) {
+  return String(await run(['ls-remote', '--tags', 'origin', 'refs/tags/' + tag], { cwd: repo })).trim() !== '';
+}
+
+// The commit next is at on GitHub now.
+async function nextHead({ repo, run = git }) {
+  const out = String(await run(['ls-remote', 'origin', 'refs/heads/' + mgit.NEXT], { cwd: repo })).trim();
+  return out.split(/\s+/)[0] || '';
 }
 
 // The stable release, after approval: main moves to the candidate (fast-forward only, so
@@ -125,4 +145,4 @@ async function publish({ repo, release, run = git }) {
   return tag;
 }
 
-module.exports = { nextVersion, releaseFiles, candidate, publish };
+module.exports = { nextVersion, releaseFiles, candidate, tagged, nextHead, publish };
