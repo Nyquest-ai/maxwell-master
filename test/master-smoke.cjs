@@ -182,10 +182,11 @@ async function smoke() {
   assert.equal(published.length, 0);
   await shot('master-release');
   await click('masterApprove');
-  await until('/published/.test(document.querySelector("#popup .masterBody").innerText)');
+  // The tag is pushed; the release counts as published only when GitHub's run has made it (rc.11).
+  await until('/Maxwell 1\\.1\\.1 · publishing[\\s\\S]*GitHub is building, testing and publishing it/.test(document.querySelector("#popup .masterBody").innerText)');
   assert.equal(published.length, 1);
   assert.deepEqual(published[0].approval, { by: 'maintainer in Maxwell Master', version: '1.1.1', commit: 'a'.repeat(40) });
-  console.log('PASS · release: approval takes a second click, then publishes that exact version and commit');
+  console.log('PASS · release: approval takes a second click, then tags that exact version and commit and follows GitHub’s run');
 
   assert.deepEqual(errors, []);
   console.log('PASS · no renderer errors');

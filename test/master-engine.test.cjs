@@ -450,9 +450,19 @@ test('engine: one loop finds work, works, tests here and on GitHub, reviews with
   await assert.rejects(e.command('masterApprove', { version: '1.1.1', commit: 'b'.repeat(40) }), /changed/);
   const after = await e.command('masterApprove', { version: '1.1.1', commit: 'a'.repeat(40) });
   assert.deepEqual(calls.find(c => c[0] === 'publish'), ['publish', 'a'.repeat(40)]);
-  assert.equal(after.release.status, 'published');
-  assert.equal(after.counts.released, 1);
+  assert.equal(after.release.status, 'publishing', 'the tag is pushed; GitHub has not published anything yet');
+  assert.equal(after.counts.released, 0);
   await assert.rejects(e.command('masterApprove', { version: '1.1.1', commit: 'a'.repeat(40) }), /No release is waiting/);
+  // Master follows GitHub's release run, and calls it published once the Setup is on the release.
+  let run = { databaseId: 5, status: 'in_progress', url: 'https://github.com/x/y/actions/runs/5' };
+  e.deps.release.releaseRun = async ({ tag }) => { assert.equal(tag, 'v1.1.1'); return run; };
+  e.deps.release.releaseAssets = async () => ({ url: 'https://github.com/x/y/releases/tag/v1.1.1', assets: [{ name: 'Maxwell-Setup-1.1.1-x64.exe' }, { name: 'Maxwell-1.1.1-mac-x64.dmg' }] });
+  assert.equal(await e.followRelease(), null);
+  run = { ...run, status: 'completed', conclusion: 'success' };
+  const done = await e.followRelease();
+  assert.equal(done.status, 'published');
+  assert.equal(e.view().counts.released, 1);
+  assert.ok(calls.some(c => c[0] === 'telegram' && /1\.1\.1 is published/.test(c[1]) && /Apple silicon disk image is added/.test(c[1])));
 
   // Everything was saved: a new engine on the same profile sees it.
   const again = new MasterEngine({ host: {}, dir, deps: { ...e.deps } });
@@ -549,18 +559,110 @@ test('engine: a failed candidate is tested again once next moves on, and a UI te
   head = 'c'.repeat(40);
   assert.equal(await e.releaseTrain(), null);
   assert.equal(seen.length, 1);
-  // Published outside Master (v1.2.1 is on GitHub): released, with its items, and nothing is prepared.
+  // Tagged outside Master (v1.2.1 is on GitHub): its release run is followed, and once the release
+  // is there its items are released and nothing new is prepared.
   e.backlog.add({ kind: 'coverage', ref: 'a', title: 'Raise coverage of a', state: 'ready' });
   const key = e.backlog.items.find(i => i.title === 'Raise coverage of a').key;
   for (const to of ['working', 'verifying', 'reviewing', 'merged']) e.backlog.move(key, to);
   e.state.release.items = [key];
   tags = 'v1.2.1';
   const out = await e.releaseTrain();
-  assert.equal(out.status, 'published');
+  assert.equal(out.status, 'publishing');
   assert.equal(out.tag, 'v1.2.1');
+  assert.equal(await e.releaseTrain(), null, 'nothing is prepared while a release is being published');
+  e.deps.release.releaseRun = async () => ({ databaseId: 7, status: 'completed', conclusion: 'success', url: 'u' });
+  e.deps.release.releaseAssets = async () => ({ url: 'r', assets: [{ name: 'Maxwell-Setup-1.2.1-x64.exe' }, { name: 'Maxwell-1.2.1-mac-arm64.dmg' }] });
+  assert.equal((await e.followRelease()).status, 'published');
   assert.equal(e.backlog.get(key).state, 'released');
   assert.equal(seen.length, 1);
   assert.equal(await e.releaseTrain(), null, 'nothing merged is left to release');
+});
+
+test('engine: a release run that fails on GitHub’s machines or a UI test runs again once; a second failure is reported, a later pass is picked up', async t => {
+  const { e, dir, calls } = engine(t);
+  e.settings = checkSettings({ repo: dir }, e.settings);
+  const gh = [];
+  let run = { databaseId: 9, status: 'completed', conclusion: 'failure', url: 'https://github.com/x/y/actions/runs/9' };
+  let log = ciLog('linux', ['FAIL Packaged UI smoke tests   184.8 s  smoke tests failed (exit 1).', '      --- smoke (last output; full log in dist/smoke-logs/smoke.log) ---', '      [Error: UnknownVizError]', '      FAILED · 1 of 34 smoke tests (185 s).']);
+  e.deps.git.gh = async args => { gh.push(args.slice(0, 2).join(' ')); return args.includes('--log-failed') ? log : ''; };
+  e.deps.release = { ...e.deps.release, releaseRun: async () => run, releaseAssets: async () => ({ url: 'r', assets: [{ name: 'Maxwell-Setup-1.2.2-x64.exe' }] }) };
+  e.state.release = { version: '1.2.2', commit: 'a'.repeat(40), status: 'publishing', tag: 'v1.2.2', items: [] };
+  assert.equal((await e.followRelease()).rerun, true);
+  assert.deepEqual(gh, ['run view', 'run rerun']);
+  assert.equal(e.state.release.status, 'publishing');
+  // The re-run failed too: reported, and nothing is called published.
+  assert.equal((await e.followRelease()).status, 'publish failed');
+  assert.equal(gh.filter(c => c === 'run rerun').length, 1, 'only once');
+  assert.ok(calls.some(c => c[0] === 'telegram' && /1\.2\.2 did not publish/.test(c[1]) && /also when run again/.test(c[1])));
+  assert.equal(await e.followRelease(), null, 'no second alert');
+  // The maintainer re-ran it on GitHub and it passed.
+  run = { ...run, conclusion: 'success' };
+  assert.equal((await e.followRelease()).status, 'published');
+
+  // A unit test failure is not re-run: it is the release's own.
+  gh.length = 0;
+  run = { databaseId: 10, status: 'completed', conclusion: 'failure', url: 'u' };
+  log = ciLog('build', ['FAIL Unit tests with coverage   200 s  1 of 1138 unit tests failed (exit 1).']);
+  e.state.release = { version: '1.2.3', commit: 'b'.repeat(40), status: 'publishing', tag: 'v1.2.3', items: [] };
+  assert.equal((await e.followRelease()).status, 'publish failed');
+  assert.ok(!gh.includes('run rerun'));
+  assert.match(e.state.release.detail, /FAIL Unit tests/);
+});
+
+test('engine: issues fixed in a published release get a reply saying which version, and are closed once', async t => {
+  const { e, dir } = engine(t);
+  e.settings = checkSettings({ repo: dir }, e.settings);
+  const closed = [];
+  e.deps.release = { ...e.deps.release, releaseAssets: async ({ tag }) => tag === 'v1.2.0' ? { url: 'https://github.com/x/y/releases/tag/v1.2.0', assets: [] } : null,
+    closeIssue: async o => { closed.push(o); return true; } };
+  const issue = (n, to) => {
+    const { item } = e.backlog.add({ kind: 'issue', ref: 'issue#' + n, title: 'Issue #' + n + ': broken', untrusted: true });
+    e.backlog.approve(item.key, 'me');
+    for (const s of ['ready', 'working', 'verifying', 'reviewing', 'merged', ...(to ? ['released'] : [])]) e.backlog.move(item.key, s, s === 'released' ? to : '');
+    return item;
+  };
+  issue(2, 'v1.2.0'); issue(5, 'v1.2.0'); issue(4, ''); issue(8, 'v9.9.9');
+  assert.equal(await e.closeFixedIssues(), 2);
+  assert.deepEqual(closed.map(o => [o.number, o.version, o.url]), [[2, '1.2.0', 'https://github.com/x/y/releases/tag/v1.2.0'], [5, '1.2.0', 'https://github.com/x/y/releases/tag/v1.2.0']],
+    'merged but unreleased (#4) and a release not on GitHub (#8) stay open');
+  assert.equal(await e.closeFixedIssues(), 0, 'once');
+  e.settings = checkSettings({ closeIssues: false }, e.settings);
+  issue(9, 'v1.2.0');
+  assert.equal(await e.closeFixedIssues(), 0, 'the setting turns it off');
+});
+
+test('release: closing an issue replies with the version and release link, and leaves a closed one alone', async () => {
+  const calls = [];
+  let state = 'OPEN';
+  const run = async args => { calls.push(args); return args[1] === 'view' ? JSON.stringify({ state }) : ''; };
+  assert.equal(await release.closeIssue({ repo: '/r', number: 2, version: '1.2.0', url: 'https://github.com/x/y/releases/tag/v1.2.0', run }), true);
+  const close = calls.find(c => c[1] === 'close');
+  assert.deepEqual(close.slice(0, 5), ['issue', 'close', '2', '--reason', 'completed']);
+  assert.match(close[6], /^Fixed in Maxwell 1\.2\.0: https:\/\/github\.com\/x\/y\/releases\/tag\/v1\.2\.0\n/);
+  state = 'CLOSED'; calls.length = 0;
+  assert.equal(await release.closeIssue({ repo: '/r', number: 2, version: '1.2.0', run }), false);
+  assert.ok(!calls.some(c => c[1] === 'close'));
+  await assert.rejects(release.closeIssue({ repo: '/r', number: 0, version: '1.2.0', run }), /issue number/);
+});
+
+test('engine: failing UI tests become work only from runs of the code on next or main, never a task branch, an old commit or this PC’s own log', async t => {
+  const { repo } = repos(t);
+  await mgit.ensureNext(repo);
+  sh(repo, 'fetch', '-q', 'origin');
+  const head = sh(repo, 'rev-parse', 'origin/next');
+  fs.mkdirSync(path.join(repo, 'dist', 'verify-logs'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'dist', 'verify-logs', 'smokes.log'), 'FAIL native-smoke   301.2 s  (timed out)\n');
+  const { e } = engine(t);
+  e.settings = checkSettings({ repo, issues: false }, e.settings);
+  const viewed = [];
+  e.deps.git.gh = async args => {
+    if (args[1] === 'list') return JSON.stringify([{ databaseId: 1, headSha: 'f'.repeat(40) }, { databaseId: 2, headSha: head }]);
+    viewed.push(args[2]);
+    return args[2] === '2' ? onlyViewer : ciLog('build', ['FAIL Packaged UI smoke tests  1 s', '      --- agent-browser-smoke (last output) ---', '      FAILED · 1 of 34 smoke tests']);
+  };
+  const found = await e.gather();
+  assert.deepEqual(viewed, ['2']);
+  assert.deepEqual(found.filter(f => f.kind === 'bug').map(f => f.title), ['UI test viewer-smoke fails']);
 });
 
 test('engine: task folders sit beside the repository, never in Master’s profile, and the old ones are cleared', async t => {

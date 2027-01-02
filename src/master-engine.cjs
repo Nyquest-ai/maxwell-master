@@ -27,6 +27,8 @@ const DEFAULTS = Object.freeze({
   schedule: { days: [0, 1, 2, 3, 4, 5, 6], from: 0, to: 24 }, pauseMinutes: 10,
   ci: { systems: ['windows', 'linux', 'mac-intel'], beforeMerge: true },
   release: { after: 3 }, issues: true, digestHour: 18,
+  // After a release is on GitHub: reply "Fixed in Maxwell x.y.z" on each issue it fixed, and close it.
+  closeIssues: true,
   // Windows, the installed copy: download newer Master previews and install them when idle.
   autoUpdate: true,
   // Settings written from rc.9 on: their dollar limits are the maintainer's own (subscriptionLimits).
@@ -75,6 +77,7 @@ function checkSettings(input, old = DEFAULTS) {
   }
   if (v.release) s.release = { after: Math.round(num(v.release.after, 1, 50, 3)) };
   if (v.issues !== undefined) s.issues = v.issues !== false;
+  if (v.closeIssues !== undefined) s.closeIssues = v.closeIssues !== false;
   if (v.digestHour !== undefined) s.digestHour = Math.round(num(v.digestHour, 0, 23, 18));
   if (v.autoUpdate !== undefined) s.autoUpdate = v.autoUpdate !== false;
   return s;
@@ -223,15 +226,20 @@ class MasterEngine {
   async gather() {
     const s = this.settings, repo = s.repo;
     const read = f => { try { return fs.readFileSync(path.join(repo, f), 'utf8'); } catch { return ''; } };
-    const found = [...intake.fromCoverage(read('dist/verify-logs/lcov.info')), ...intake.fromSmokes(read('dist/verify-logs/smokes.log')), ...intake.fromPlan(read('PLAN.md'))];
+    // Not the clone's own dist/verify-logs/smokes.log (1.1.0-rc.11): it is from whenever someone
+    // last ran verify there, on that PC's tools, so Master "fixed" tests that only lacked FFmpeg.
+    const found = [...intake.fromCoverage(read('dist/verify-logs/lcov.info')), ...intake.fromPlan(read('PLAN.md'))];
     if (s.issues) {
       try { found.push(...intake.fromIssues(JSON.parse(await this.deps.git.gh(['issue', 'list', '--state', 'open', '--limit', '30', '--json', 'number,title,body,labels,url'], { cwd: repo })))); }
       catch (e) { this.log('note', { text: 'GitHub issues were not read: ' + e.message }); }
     }
-    // Flaky tests on GitHub (M4): the newest failed release runs, read for known machine faults and failing UI tests.
+    // Failing UI tests on GitHub (M4), only from runs of the code that is on next or main now.
+    // A task branch's failure is that task's own; an older commit's may be fixed already
+    // (until rc.11 both became work, so Master fixed 1.2.1's tests again after 1.2.1).
     try {
-      const runs = JSON.parse(await this.deps.git.gh(['run', 'list', '--workflow', 'release.yml', '--status', 'failure', '--limit', '3', '--json', 'databaseId'], { cwd: repo }));
-      for (const r of runs) found.push(...intake.fromSmokes(await this.deps.git.gh(['run', 'view', String(r.databaseId), '--log-failed'], { cwd: repo, timeout: 300_000 }).catch(() => '')));
+      const heads = new Set(String(await git(['ls-remote', 'origin', 'refs/heads/' + mgit.NEXT, 'refs/heads/main'], { cwd: repo })).split('\n').map(l => l.split(/\s+/)[0]).filter(Boolean));
+      const runs = JSON.parse(await this.deps.git.gh(['run', 'list', '--workflow', 'release.yml', '--status', 'failure', '--limit', '10', '--json', 'databaseId,headSha'], { cwd: repo }));
+      for (const r of runs.filter(r => heads.has(r.headSha)).slice(0, 3)) found.push(...intake.fromSmokes(await this.deps.git.gh(['run', 'view', String(r.databaseId), '--log-failed'], { cwd: repo, timeout: 300_000 }).catch(() => '')));
     } catch { /* CI logs are a bonus */ }
     try { const back = learn.revive(this.backlog, this.deps.now()); if (back.length) this.log('note', { text: back.length + ' parked item(s) ready again with notes from earlier attempts' }); } catch {}
     try {
@@ -397,6 +405,8 @@ class MasterEngine {
       }
       if (result.state === 'paused') { this.set('paused', { reason: result.reason, step: '', item: '' }); this.alert('Master paused', result.reason); return; }
       if (result.state === 'stopped') break;
+      await this.followRelease().catch(e => this.log('error', { text: 'Release run: ' + e.message }));
+      await this.closeFixedIssues().catch(e => this.log('error', { text: 'Closing fixed issues: ' + e.message }));
       await this.releaseTrain().catch(e => this.log('error', { text: 'Release: ' + e.message }));
       this.set('running', { step: result.state === 'idle' ? 'Nothing ready; waiting for new work' : 'Resting between tasks', item: '' });
       await this.sleep(this.settings.pauseMinutes * MINUTE);
@@ -500,14 +510,14 @@ class MasterEngine {
     const last = this.state.release;
     // A candidate whose version a maintainer published outside Master (the tag is on GitHub):
     // it is released, and its items with it, so the next candidate does not list them again.
-    if (last && last.status !== 'published' && await this.deps.release.tagged?.({ repo: this.settings.repo, tag: 'v' + last.version }).catch(() => false)) {
-      for (const key of last.items || []) { try { this.backlog.move(key, 'released', 'v' + last.version); } catch {} }
-      this.backlog.save();
-      this.state.release = { ...last, status: 'published', tag: 'v' + last.version, outside: true, published: this.deps.now() };
-      this.log('published', { tag: 'v' + last.version, outside: true });
+    // Its GitHub release run is then followed like one Master started (followRelease).
+    if (last && ['tests failed', 'awaiting approval'].includes(last.status) && await this.deps.release.tagged?.({ repo: this.settings.repo, tag: 'v' + last.version }).catch(() => false)) {
+      this.state.release = { ...last, status: 'publishing', tag: 'v' + last.version, outside: true, tagged: this.deps.now() };
+      this.log('note', { text: 'v' + last.version + ' was tagged outside Master; following its release run' });
       this.changed();
       return this.state.release;
     }
+    if (last && ['publishing', 'publish failed'].includes(last.status)) return null;
     const merged = this.backlog.items.filter(i => i.state === 'merged');
     // A candidate that failed its tests is tested again, as the same version, once next has
     // moved on from it (a fix landed), or when asked. Until 1.1.0-rc.10 it blocked every
@@ -549,11 +559,75 @@ class MasterEngine {
     check(r && r.status === 'awaiting approval', 'No release is waiting for approval.');
     check(data?.version === r.version && data?.commit === r.commit, 'The release changed. Look at it again before approving.');
     const tag = await this.deps.release.publish({ repo: this.settings.repo, release: { ...r, approval: { by: 'maintainer in Maxwell Master', version: r.version, commit: r.commit } } });
-    for (const key of r.items || []) { try { this.backlog.move(key, 'released', tag); } catch {} }
-    this.backlog.save();
-    this.state.release = { ...r, status: 'published', tag, published: this.deps.now() };
-    this.log('published', { tag });
+    // The tag is pushed; GitHub builds, tests and publishes. Until 1.1.0-rc.11 Master called
+    // this published at once, so a release run that failed (1.2.1 on Linux) went unnoticed.
+    this.state.release = { ...r, status: 'publishing', tag, tagged: this.deps.now() };
+    this.log('tagged', { tag });
+    this.changed();
     return this.view();
+  }
+
+  // A pushed tag's release run, followed to the end. A run that failed only on GitHub's
+  // machines, or on one or two UI tests, runs its failed jobs once more. The release counts
+  // as published when the GitHub Release has the Windows Setup; then its items are released
+  // and the issues it fixed are closed. A run that still fails is reported and waits: a
+  // re-run on GitHub that passes is picked up here too.
+  async followRelease() {
+    const r = this.state.release, repo = this.settings.repo;
+    if (!r || !['publishing', 'publish failed'].includes(r.status) || !repo) return null;
+    const R = this.deps.release;
+    const run = await R.releaseRun({ repo, tag: r.tag });
+    if (!run || run.status !== 'completed') return null;
+    if (run.conclusion !== 'success') {
+      if (r.status === 'publish failed') return null;
+      if (!r.rerun) {
+        const log = await this.deps.git.gh(['run', 'view', String(run.databaseId), '--log-failed'], { cwd: repo, timeout: 300_000 }).catch(() => '');
+        const tests = mgit.uiTestsOnly(log);
+        if (mgit.infraOnly(log) || tests) {
+          await this.deps.git.gh(['run', 'rerun', String(run.databaseId), '--failed'], { cwd: repo });
+          this.state.release = { ...r, rerun: true };
+          this.log('rerun', { item: 'Release ' + r.tag, why: tests ? 'UI test ' + tests.join(', ') + ' failed' : (mgit.INFRA.exec(log) || ['GitHub machine'])[0], url: run.url });
+          this.changed();
+          return this.state.release;
+        }
+        this.state.release = { ...r, detail: String(log).split('\n').map(intake.untimed).filter(l => /FAIL|✖|Error|expected|actual/.test(l)).slice(0, 30).join('\n').slice(0, 3000) };
+      }
+      this.state.release = { ...this.state.release, status: 'publish failed', url: run.url };
+      this.log('publish-failed', { tag: r.tag, url: run.url });
+      this.changed();
+      this.alert('Maxwell ' + r.version + ' did not publish', 'GitHub’s release run for ' + r.tag + ' failed' + (r.rerun ? ', also when run again' : '') + '. Nothing new is published. See ' + run.url);
+      return this.state.release;
+    }
+    const release = await R.releaseAssets({ repo, tag: r.tag });
+    const names = (release?.assets || []).map(a => a.name);
+    if (!names.some(n => /^Maxwell-Setup-.*\.exe$/.test(n))) return null;
+    for (const key of r.items || []) { try { this.backlog.move(key, 'released', r.tag); } catch {} }
+    this.backlog.save();
+    this.state.release = { ...r, status: 'published', published: this.deps.now(), url: release.url || r.url, files: names.length };
+    this.log('published', { tag: r.tag, outside: !!r.outside, files: names.length });
+    this.changed();
+    this.alert('Maxwell ' + r.version + ' is published', names.length + ' files on GitHub' + (names.some(n => /mac-arm64/.test(n)) ? '' : '; the Apple silicon disk image is added when its build finishes') + '.');
+    await this.closeFixedIssues().catch(e => this.log('error', { text: 'Closing fixed issues: ' + e.message }));
+    return this.state.release;
+  }
+
+  // Issues whose fix is in a published release and that are still open on GitHub.
+  async closeFixedIssues() {
+    if (!this.settings.closeIssues || !this.settings.repo) return 0;
+    let closed = 0;
+    for (const item of this.backlog.items) {
+      if (item.kind !== 'issue' || item.state !== 'released' || item.closedOnGitHub) continue;
+      const number = Number(/^Issue #(\d+)/.exec(item.title)?.[1]);
+      const tag = [...(item.history || [])].reverse().find(h => h.to === 'released')?.note || '';
+      if (!number || !/^v\d+\.\d+\.\d+$/.test(tag)) continue;
+      const assets = await this.deps.release.releaseAssets({ repo: this.settings.repo, tag }).catch(() => null);
+      if (!assets) continue;
+      const done = await this.deps.release.closeIssue({ repo: this.settings.repo, number, version: tag.slice(1), url: assets.url });
+      item.closedOnGitHub = this.deps.now();
+      if (done) { closed++; this.log('note', { text: 'Closed issue #' + number + ': fixed in ' + tag }); }
+    }
+    this.backlog.save();
+    return closed;
   }
 
   // ---- the digest (M4)
