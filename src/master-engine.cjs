@@ -288,6 +288,7 @@ class MasterEngine {
         await G.push(work.dir, work.branch);
         const ci = await G.ciRun(s.repo, work.branch, s.ci.systems, { signal: this.abort.signal });
         for (const r of ci.reruns || []) this.log('rerun', { item: item.title, why: r.why, url: ci.url });
+        this.flaky(ci);
         return { ok: ci.ok, detail: ci.ok ? 'Passed on ' + s.ci.systems.join(', ') : 'GitHub tests failed (' + ci.url + '):\n' + (ci.detail || '') };
       },
       review: async (item, work) => {
@@ -497,17 +498,41 @@ class MasterEngine {
   // ---- releases (M3)
   async releaseTrain({ force = false } = {}) {
     const merged = this.backlog.items.filter(i => i.state === 'merged');
-    const pending = this.state.release && this.state.release.status !== 'published';
-    if (!merged.length || (!force && (merged.length < this.settings.release.after || pending))) return null;
-    this.set(this.state.status, { step: 'Preparing a release candidate' });
-    const c = await this.deps.release.candidate({ repo: this.settings.repo, root: this.taskRoot(), items: merged, systems: [...new Set([...this.settings.ci.systems, 'mac-arm'])], signal: this.abort?.signal });
+    const last = this.state.release;
+    // A candidate that failed its tests is tested again, as the same version, once next has
+    // moved on from it (a fix landed), or when asked. Until 1.1.0-rc.10 it blocked every
+    // release until a maintainer prepared one by hand, and that one skipped a version.
+    const retry = last?.status === 'tests failed';
+    if (retry) {
+      const head = force ? '' : await this.deps.release.nextHead({ repo: this.settings.repo }).catch(() => '');
+      if (!force && (!head || head === last.commit)) return null;
+    } else {
+      const pending = last && last.status !== 'published';
+      if (!merged.length || (!force && (merged.length < this.settings.release.after || pending))) return null;
+    }
+    this.set(this.state.status, { step: retry ? 'Testing release candidate ' + last.version + ' again' : 'Preparing a release candidate' });
+    const c = await this.deps.release.candidate({ repo: this.settings.repo, root: this.taskRoot(), items: merged, previous: retry ? last : null, systems: [...new Set([...this.settings.ci.systems, 'mac-arm'])], signal: this.abort?.signal });
     for (const r of c.reruns || []) this.log('rerun', { item: 'Release ' + c.version, why: r.why, url: c.url });
+    this.flaky(c);
     this.state.release = { version: c.version, commit: c.commit, checks: c.checks, url: c.url, items: c.items, status: c.ok ? 'awaiting approval' : 'tests failed', detail: c.detail || '', at: this.deps.now() };
-    this.log('release', { version: c.version, ok: c.ok });
+    this.log('release', { version: c.version, ok: c.ok, again: !!c.again });
     this.changed();
+    const count = (c.items || []).length;
     this.alert(c.ok ? 'Maxwell ' + c.version + ' is ready for your approval' : 'Release candidate ' + c.version + ' failed its tests',
-      c.ok ? merged.length + ' changes, tested on every system. Approve it in Maxwell Master to publish.' : String(c.detail || c.url).slice(0, 500));
+      c.ok ? count + ' change' + (count === 1 ? '' : 's') + ', tested on every system. Approve it in Maxwell Master to publish.' : String(c.detail || c.url).slice(0, 500));
     return this.state.release;
+  }
+  // A UI test that failed on GitHub and passed when the same commit ran again: the run counts,
+  // and fixing the test's race becomes work in the backlog.
+  flaky(ci) {
+    if (!ci?.ok) return;
+    let added = 0;
+    for (const r of ci.reruns || []) for (const name of r.tests || []) {
+      try { if (this.backlog.add(intake.flakySmoke(name, ci.url)).added) added++; } catch {}
+    }
+    if (!added) return;
+    this.backlog.save();
+    this.log('note', { text: added + ' UI test(s) failed once on GitHub and passed on a re-run; fixing them is now in the backlog' });
   }
   async approve(data) {
     const r = this.state.release;

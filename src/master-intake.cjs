@@ -30,16 +30,30 @@ function fromCoverage(lcov, { below = 60, minLines = 40, max = 8 } = {}) {
   }));
 }
 
+// A GitHub log line without the job, step and time GitHub puts in front of it.
+const untimed = line => String(line).replace(/\r$/, '').replace(/^[^\t\n]*\t[^\t\n]*\t\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?/, '');
+// The UI tests that failed, by name, in smokes.log, in npm run verify's output or in a GitHub
+// log of either: "FAIL name" (run-smokes), "--- name (last output" (verify) or a stack line
+// in test/name.cjs. Until 1.1.0-rc.10 only the first was read, and never in a GitHub log.
+function failedSmokes(log) {
+  const text = String(log || '').split('\n').map(untimed).join('\n');
+  const names = new Set();
+  for (const m of text.matchAll(/^\s*FAIL (\S+-smoke|smoke)\s/gm)) names.add(m[1]);
+  for (const m of text.matchAll(/^\s*--- (\S+-smoke|smoke) \(last output/gm)) names.add(m[1]);
+  for (const m of text.matchAll(/[\\/]test[\\/]([\w.-]+-smoke|smoke)\.cjs:\d+/g)) names.add(m[1]);
+  return [...names];
+}
+
 // tools/run-smokes.cjs output (smokes.log, or a CI log): failing UI tests, and failures
 // caused by the machine's graphics (Chromium's UnknownVizError) as flaky-test work.
 function fromSmokes(log) {
   const text = String(log || '');
   const out = [];
-  for (const m of text.matchAll(/^FAIL (\S+-smoke|smoke)\s/gm)) {
+  for (const name of failedSmokes(text)) {
     out.push({
-      kind: 'bug', ref: 'smoke-fail:' + m[1], state: 'ready', source: 'UI tests',
-      title: 'UI test ' + m[1] + ' fails', detail: 'Find why test/' + m[1] + '.cjs fails and fix the cause, in the app or the test.',
-      files: ['test/' + m[1] + '.cjs'], impact: 4, effort: 3, confidence: 0.6
+      kind: 'bug', ref: 'smoke-fail:' + name, state: 'ready', source: 'UI tests',
+      title: 'UI test ' + name + ' fails', detail: 'Find why test/' + name + '.cjs fails and fix the cause, in the app or the test.',
+      files: ['test/' + name + '.cjs'], impact: 4, effort: 3, confidence: 0.6
     });
   }
   if (/UnknownVizError/.test(text)) out.push({
@@ -85,4 +99,15 @@ function fromIssues(issues, { max = 30 } = {}) {
   });
 }
 
-module.exports = { LABEL, fromCoverage, fromSmokes, fromPlan, fromIssues };
+// A UI test that failed on GitHub and passed when the same commit ran again: a race in the
+// app or the test. Master let that run pass, so the test becomes work to fix, not to retry.
+function flakySmoke(name, url = '') {
+  return {
+    kind: 'flaky-test', ref: 'smoke-flaky:' + name, state: 'ready', source: 'GitHub test run' + (url ? ' ' + url : ''),
+    title: 'UI test ' + name + ' failed once on GitHub and passed on a re-run',
+    detail: 'test/' + name + '.cjs failed on GitHub and passed when the same commit ran again, so it depends on timing. Find the race, in the app or the test, and fix its cause: wait for the event the test needs, or make the app do things in a fixed order. Do not add retries or longer waits that only hide it.',
+    files: ['test/' + name + '.cjs'], impact: 4, effort: 3, confidence: 0.6
+  };
+}
+
+module.exports = { LABEL, untimed, failedSmokes, fromCoverage, fromSmokes, flakySmoke, fromPlan, fromIssues };

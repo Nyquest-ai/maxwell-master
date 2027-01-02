@@ -140,6 +140,84 @@ test('git: CI results map to systems, failures from GitHub machines are re-run o
   await assert.rejects(mgit.ciRun('/repo', 'main', ['windows'], { run: gh }), /Not a branch Master tests/);
 });
 
+// As GitHub prints a failed verify: job, step and time before every line (Maxwell 1.2.1's candidate).
+const ciLog = (job, rows) => rows.map((r, i) => job + '\tVerify\t2027-01-01T23:39:' + String(10 + i).padStart(2, '0') + '.1036587Z ' + r).join('\n');
+const onlyViewer = ciLog('build', ['PASS npm run check                             0.3 s  PASS', 'PASS Unit tests with coverage                219.6 s  1134 of 1138 pass',
+  'FAIL Packaged UI smoke tests                 242.6 s  smoke tests failed (exit 1).', '      PASS file-smoke                8.9 s',
+  '      --- viewer-smoke (last output; full log in dist/smoke-logs/viewer-smoke.log) ---', '      Error: Timed out: other schemes refused · http://127.0.0.1:63895/',
+  '      FAILED · 1 of 34 smoke tests (242 s).', 'FAILED · 6 passed, 1 failed, 0 skipped.']);
+
+test('git: the failing UI tests are named from GitHub logs, and only a failure of one or two UI tests counts as one', () => {
+  const intake = require('../src/master-intake.cjs');
+  assert.deepEqual(intake.failedSmokes(onlyViewer), ['viewer-smoke']);
+  const mac = ciLog('mac / mac', ['FAIL Packaged UI smoke tests                 269.2 s  smoke tests failed (exit 1).', '          at smoke (/Users/runner/work/maxwell/maxwell/test/agent-browser-smoke.cjs:70:10) {', '      FAILED · 1 of 34 smoke tests (269 s).']);
+  assert.deepEqual(intake.failedSmokes(mac), ['agent-browser-smoke']);
+  assert.deepEqual(intake.fromSmokes(mac).map(i => i.title), ['UI test agent-browser-smoke fails'], 'a GitHub log becomes work too, not only smokes.log');
+  assert.deepEqual(mgit.uiTestsOnly(onlyViewer), ['viewer-smoke']);
+  assert.deepEqual(mgit.uiTestsOnly(onlyViewer + '\n' + mac), ['viewer-smoke', 'agent-browser-smoke']);
+  assert.equal(mgit.uiTestsOnly(onlyViewer.replace('PASS Unit tests', 'FAIL Unit tests')), null, 'unit tests failed too');
+  assert.equal(mgit.uiTestsOnly(onlyViewer.replace('FAILED · 1 of 34', 'FAILED · 3 of 34')), null, 'three UI tests is not a race in one');
+  assert.equal(mgit.uiTestsOnly(ciLog('build', ['FAIL npm run build   1 s  exit 2'])), null);
+  assert.equal(mgit.uiTestsOnly(''), null);
+});
+
+test('git: one or two failing UI tests run again once; a pass returns them as flaky, a second failure fails', async () => {
+  const runCi = async second => {
+    const calls = [];
+    let views = 0;
+    const gh = async args => {
+      calls.push(args.slice(0, 2).join(' '));
+      if (args[0] === 'workflow' || args[1] === 'rerun') return '';
+      if (args[1] === 'list') return JSON.stringify([{ databaseId: 78, createdAt: new Date(1_000_000).toISOString() }]);
+      if (args.includes('--log-failed')) return onlyViewer;
+      views++;
+      const ok = views > 1 && second;
+      return JSON.stringify({ status: 'completed', conclusion: ok ? 'success' : 'failure', url: 'https://github.com/x/y/actions/runs/78',
+        jobs: [{ name: 'build', conclusion: ok ? 'success' : 'failure' }, { name: 'linux', conclusion: 'success' }, { name: 'mac / mac', conclusion: 'success' }] });
+    };
+    return { r: await mgit.ciRun('/repo', 'next', ['windows', 'linux', 'mac-intel'], { run: gh, wait: async () => {}, now: () => 1_000_000 }), calls };
+  };
+  const passed = await runCi(true);
+  assert.equal(passed.r.ok, true);
+  assert.deepEqual(passed.r.reruns.map(r => r.tests), [['viewer-smoke']]);
+  assert.match(passed.r.reruns[0].why, /viewer-smoke failed/);
+  assert.equal(passed.calls.filter(c => c === 'run rerun').length, 1);
+  const failed = await runCi(false);
+  assert.equal(failed.r.ok, false);
+  assert.equal(failed.calls.filter(c => c === 'run rerun').length, 1, 'only once');
+  assert.match(failed.r.detail, /Timed out: other schemes refused/);
+});
+
+test('release: a candidate on next that was never published is tested again as the same version, not the next one up', async t => {
+  const root = temp(t), dir = path.join(root, '_next');
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  fs.cpSync(releaseFixture(t), dir, { recursive: true });
+  const from = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version;
+  const before = fs.readFileSync(path.join(dir, 'package.json'), 'utf8');
+  const items = [{ key: 'coverage:a', kind: 'coverage', title: 'Raise coverage of a' }, { key: 'coverage:late', kind: 'coverage', title: 'Merged after the candidate' }];
+  const attempt = async tags => {
+    const calls = [];
+    const run = async args => { calls.push(args[0]); return args[0] === 'ls-remote' ? tags : args[0] === 'rev-parse' ? 'f'.repeat(40) + '\n' : ''; };
+    const ci = async (repo, branch) => { calls.push('ci ' + branch); return { ok: true, checks: {}, url: 'u', reruns: [] }; };
+    const c = await release.candidate({ repo: root, root, items, previous: { version: from, items: ['coverage:a'] }, systems: ['windows'], run, ci });
+    return { c, calls };
+  };
+  // No v<from> tag on GitHub: nothing is written, committed or pushed; the same candidate is tested.
+  const again = await attempt('');
+  assert.equal(again.c.version, from);
+  assert.equal(again.c.again, true);
+  assert.deepEqual(again.c.items, ['coverage:a'], 'changes merged later wait for the next release');
+  assert.ok(!again.calls.includes('commit') && !again.calls.includes('push'));
+  assert.ok(again.calls.includes('ci next'));
+  assert.equal(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'), before);
+  // v<from> is published: a new candidate, the next version, from every merged item.
+  const fresh = await attempt('abc\trefs/tags/v' + from + '\n');
+  assert.equal(fresh.c.version, release.nextVersion(from, items));
+  assert.equal(fresh.c.again, false);
+  assert.deepEqual(fresh.c.items, ['coverage:a', 'coverage:late']);
+  assert.ok(fresh.calls.includes('commit') && fresh.calls.includes('push'));
+});
+
 test('assistants: each CLI’s own permissions limit the run, and nothing bypasses them', () => {
   const claude = agents.args('claude', { write: true }), codex = agents.args('codex', { write: true });
   const all = [...claude, ...codex, ...agents.args('claude', { write: false }), ...agents.args('codex', { write: false })].join(' ');
@@ -436,6 +514,39 @@ test('engine: a protected change becomes a pull request, budgets pause the loop 
   assert.equal((await e2.command('masterSettings', { worker: 'codex' })).settings.worker, 'codex');
   assert.equal(JSON.parse(fs.readFileSync(path.join(d2, 'master', 'settings.json'), 'utf8')).worker, 'codex');
   await assert.rejects(e2.command('masterFly'), /Unknown Master request/);
+});
+
+test('engine: a failed candidate is tested again once next moves on, and a UI test that passed on a re-run becomes work', async t => {
+  let head = 'a'.repeat(40);
+  const seen = [];
+  const { e, dir } = engine(t, {});
+  e.deps.release = {
+    nextHead: async () => head,
+    candidate: async o => { seen.push(o); return { version: '1.2.1', commit: head, again: true, ok: true, checks: { windows: true, linux: true, 'mac-intel': true, 'mac-arm': true }, url: 'https://github.com/x/y/actions/runs/9',
+      items: o.previous.items, reruns: [{ why: 'UI test viewer-smoke failed; running the failed jobs again once', tests: ['viewer-smoke'] }] }; },
+    publish: async () => 'v1.2.1'
+  };
+  e.settings = checkSettings({ repo: dir }, e.settings);
+  e.state.release = { version: '1.2.1', commit: head, status: 'tests failed', items: ['coverage:a'], checks: { windows: false } };
+  // next has not moved: nothing new to test, and nothing waits for merged work either.
+  assert.equal(await e.releaseTrain(), null);
+  assert.equal(seen.length, 0);
+  head = 'b'.repeat(40);
+  const r = await e.releaseTrain();
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].previous.version, '1.2.1');
+  assert.equal(r.status, 'awaiting approval');
+  assert.equal(r.version, '1.2.1');
+  assert.equal(r.commit, head);
+  assert.deepEqual(r.items, ['coverage:a']);
+  const flaky = e.backlog.items.find(i => i.kind === 'flaky-test');
+  assert.equal(flaky?.title, 'UI test viewer-smoke failed once on GitHub and passed on a re-run');
+  assert.equal(flaky.state, 'ready');
+  assert.ok(e.recent.some(x => x.kind === 'rerun' && /viewer-smoke/.test(x.why)));
+  // A candidate that passed waits for approval; it is not tested again.
+  head = 'c'.repeat(40);
+  assert.equal(await e.releaseTrain(), null);
+  assert.equal(seen.length, 1);
 });
 
 test('engine: task folders sit beside the repository, never in Master’s profile, and the old ones are cleared', async t => {
